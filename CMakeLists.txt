@@ -1,0 +1,50 @@
+cmake_minimum_required(VERSION 3.24)
+project(licom VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# --- Project-level switches -------------------------------------------------
+option(LICOM_BUILD_TESTS    "Build unit tests"            ${PROJECT_IS_TOP_LEVEL})
+option(LICOM_BUILD_PORTS    "Build host ports"            ${PROJECT_IS_TOP_LEVEL})
+option(LICOM_BUILD_EXAMPLES "Build examples"              ${PROJECT_IS_TOP_LEVEL})
+option(LICOM_WERROR         "Treat warnings as errors"    ON)
+option(LICOM_ASAN           "AddressSanitizer"            OFF)
+option(LICOM_UBSAN          "UndefinedBehaviorSanitizer (GCC/Clang)" OFF)
+option(LICOM_TSAN           "ThreadSanitizer (GCC/Clang)" OFF)
+option(LICOM_CLANG_TIDY     "Run clang-tidy during build" OFF)
+
+list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
+include(LicomOptions)
+
+if(LICOM_CLANG_TIDY)
+  find_program(CLANG_TIDY_EXE clang-tidy REQUIRED)
+  set(CMAKE_CXX_CLANG_TIDY ${CLANG_TIDY_EXE})
+endif()
+
+add_subdirectory(core)
+
+if(LICOM_BUILD_PORTS)
+  if(WIN32)
+    set(_port_dir ports/win)
+  else()
+    set(_port_dir ports/posix)
+  endif()
+  if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${_port_dir}/CMakeLists.txt)
+    add_subdirectory(${_port_dir})
+  else()
+    message(STATUS "Port ${_port_dir} not present yet, skipping")
+  endif()
+endif()
+
+if(LICOM_BUILD_TESTS)
+  enable_testing()
+  include(LicomTests)
+  add_subdirectory(tests)
+endif()
+
+if(LICOM_BUILD_EXAMPLES AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/examples/CMakeLists.txt)
+  add_subdirectory(examples)
+endif()

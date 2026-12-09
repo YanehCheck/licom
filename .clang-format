@@ -1,0 +1,66 @@
+---
+Language: Cpp
+BasedOnStyle: LLVM
+Standard: c++17
+
+# indentation (matches .editorconfig: tabs, width 4)
+UseTab: AlignWithSpaces        # tabs for indentation, spaces for alignment
+IndentWidth: 4
+TabWidth: 4
+ContinuationIndentWidth: 4
+ColumnLimit: 100
+NamespaceIndentation: All
+IndentCaseLabels: true
+IndentCaseBlocks: false
+IndentPPDirectives: None
+AccessModifierOffset: -4       # public:/private: flush with the class
+IndentWrappedFunctionNames: false
+
+# braces: same line, except else/catch
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterClass: false
+  AfterStruct: false
+  AfterUnion: false
+  AfterEnum: false
+  AfterFunction: false
+  AfterNamespace: false
+  AfterControlStatement: Never
+  BeforeElse: true
+  BeforeCatch: true
+  BeforeWhile: false
+  SplitEmptyFunction: false
+  SplitEmptyRecord: false
+  SplitEmptyNamespace: false
+
+# spacing
+SpaceBeforeParens: ControlStatements
+SpaceAfterCStyleCast: true
+SpaceBeforeCpp11BracedList: false
+Cpp11BracedListStyle: false    # { a, b } with inner spaces
+SpacesInSquareBrackets: false
+SpaceInEmptyBlock: false
+SpaceBeforeInheritanceColon: true
+SpaceBeforeCtorInitializerColon: true
+PointerAlignment: Left
+SpaceBeforeAssignmentOperators: true
+
+# one-liners
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortBlocksOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortCaseLabelsOnASingleLine: false
+
+# misc
+AlignAfterOpenBracket: Align
+BinPackArguments: true
+BinPackParameters: true
+BreakConstructorInitializers: BeforeColon
+FixNamespaceComments: true
+InsertNewlineAtEOF: true
+ReflowComments: true
+
+# includes: sorted within blocks, blocks kept as written
+SortIncludes: CaseSensitive
+IncludeBlocks: Preserve
