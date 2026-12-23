@@ -10,8 +10,6 @@
 #include "licom/wire/reader.hpp"
 #include "licom/wire/writer.hpp"
 
-using namespace licom::wire;
-
 namespace licom::types {
 
 	/**
@@ -46,6 +44,7 @@ namespace licom::types {
 		Param = 1u << 2,
 		Diag = 1u << 3,
 		Lease = 1u << 4,
+		Ota = 1u << 5
 	};
 
 	constexpr Service operator|(Service a, Service b) {
@@ -189,6 +188,9 @@ namespace licom::types {
 			if constexpr (kLease) {
 				svc |= Service::Lease;
 			}
+			if constexpr (kOta) {
+				svc |= Service::Ota;
+			}
 
 			std::uint8_t encoded_plvl = 0;
 			if constexpr (kPriorityLevels == 2) {
@@ -247,14 +249,14 @@ namespace licom::types {
 		 * @param out Output capabilities populated on success; unspecified on failure.
 		 * @return Status::Ok on success, or Status::Truncated if fewer than kSize bytes remain.
 		 */
-		[[nodiscard]] static Status decode(Reader& in, Capabilities& out);
+		[[nodiscard]] static Status decode(wire::Reader& in, Capabilities& out);
 
 		/**
 		 * @brief Encodes capabilities into the writer.
 		 * @param out Byte writer with space for at least kSize bytes.
 		 * @return Status::Ok on success, or Status::BufferFull if writing fails.
 		 */
-		[[nodiscard]] Status encode(Writer& out) const;
+		[[nodiscard]] Status encode(wire::Writer& out) const;
 
 		friend constexpr bool operator==(const Capabilities& a, const Capabilities& b) {
 			return a.plvl == b.plvl && a.ntype == b.ntype && a.sreq == b.sreq &&

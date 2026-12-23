@@ -1,8 +1,11 @@
 set(LICOM_CORE_DIR ${CMAKE_CURRENT_LIST_DIR})
 set(LICOM_CORE_SOURCES
+  ${LICOM_CORE_DIR}/src/node.cpp
+
   ${LICOM_CORE_DIR}/src/wire/header.cpp
   ${LICOM_CORE_DIR}/src/wire/sections.cpp
   ${LICOM_CORE_DIR}/src/wire/capabilities.cpp
+  ${LICOM_CORE_DIR}/src/wire/message.cpp
 )
 set(LICOM_CORE_SIMPLEARGS_SOURCES
   ${LICOM_CORE_DIR}/src/simpleargs/half.cpp

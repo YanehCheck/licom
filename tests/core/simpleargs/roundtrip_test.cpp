@@ -11,6 +11,7 @@
 
 using namespace licom;
 using namespace licom::simpleargs;
+using namespace licom::helpers;
 
 namespace {
 

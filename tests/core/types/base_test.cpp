@@ -2,8 +2,12 @@
 #include <gtest/gtest.h>
 
 #include "licom/types/base.hpp"
+#include "licom/types/reason.hpp"
+#include "licom/types/requests.hpp"
 
+using namespace licom;
 using namespace licom::types;
+using licom::helpers::Span;
 
 TEST(NodeId, DefaultAndConstants) {
 	constexpr NodeId default_id{};
@@ -69,3 +73,46 @@ static_assert(NodeId::broadcast().is_broadcast());
 static_assert(!NodeId::broadcast().is_valid());
 static_assert(NodeId(NodeId::kStaticMaxRaw).is_static());
 static_assert(NodeId(NodeId::kDynamicMinRaw).is_dynamic());
+
+TEST(HardwareId, AssignBoundsAndView) {
+	HardwareId empty{};
+	EXPECT_TRUE(empty.empty());
+	EXPECT_EQ(empty.length, 0u);
+	EXPECT_TRUE(empty.view().empty());
+
+	const std::uint8_t max_bytes[HardwareId::kMaxBytes] = {
+		0x00u, 0x01u, 0x02u, 0x03u, 0x04u, 0x05u, 0x06u, 0x07u,
+		0x08u, 0x09u, 0x0Au, 0x0Bu, 0x0Cu, 0x0Du, 0x0Eu, 0x0Fu
+	};
+	HardwareId full{};
+	ASSERT_TRUE(full.assign(Span<const std::uint8_t>(max_bytes, sizeof(max_bytes))));
+	EXPECT_FALSE(full.empty());
+	EXPECT_EQ(full.length, HardwareId::kMaxBytes);
+	EXPECT_EQ(full.view().size(), HardwareId::kMaxBytes);
+
+	const std::uint8_t too_long[HardwareId::kMaxBytes + 1u] = {};
+	HardwareId untouched = full;
+	EXPECT_FALSE(untouched.assign(Span<const std::uint8_t>(too_long, sizeof(too_long))));
+	EXPECT_EQ(untouched, full);
+}
+
+TEST(HardwareId, LexicographicUnsignedAndPrefixOrdering) {
+	const std::uint8_t a_bytes[] = { 0x01u, 0x02u };
+	const std::uint8_t b_bytes[] = { 0x01u, 0x02u, 0x00u };
+	const std::uint8_t c_bytes[] = { 0x01u, 0x80u }; // 0x80 > 0x02 as unsigned
+
+	HardwareId a{};
+	HardwareId b{};
+	HardwareId c{};
+	ASSERT_TRUE(a.assign(Span<const std::uint8_t>(a_bytes, sizeof(a_bytes))));
+	ASSERT_TRUE(b.assign(Span<const std::uint8_t>(b_bytes, sizeof(b_bytes))));
+	ASSERT_TRUE(c.assign(Span<const std::uint8_t>(c_bytes, sizeof(c_bytes))));
+
+	EXPECT_LT(a, b);
+	EXPECT_GT(b, a);
+	EXPECT_LT(b, c);
+	EXPECT_LT(a, c);
+	EXPECT_NE(a, b);
+	EXPECT_LE(a, a);
+	EXPECT_GE(c, c);
+}

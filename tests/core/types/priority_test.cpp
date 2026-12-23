@@ -31,7 +31,7 @@ TEST(Priority, MappingIsCorrect) {
 	}
 }
 
-TEST(Priority, EffectivePriorityIsAlwaysAConfiguredLevelAndNeverRaised) {
+TEST(Priority, EffectiveIsConfiguredAndNeverRaised) {
 	for (unsigned levels : { 1u, 2u, 4u, 8u }) {
 		for (unsigned p = 0; p < 8; ++p) {
 			const unsigned e = Priority::from_bits(static_cast<std::uint8_t>(p)).effective(levels).bits();

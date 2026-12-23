@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 using namespace licom;
+using namespace licom::types;
 using namespace licom::wire;
 
 namespace {

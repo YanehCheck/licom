@@ -11,8 +11,6 @@
 #include "licom/helpers/span.hpp"
 #include "licom/status.hpp"
 
-using licom::helpers::Span;
-
 namespace licom::simpleargs {
 
 	/**
@@ -23,7 +21,7 @@ namespace licom::simpleargs {
 	class ArgsReader final {
 	public:
 		/** @brief Constructs a reader over an encoded SimpleArgs payload span. */
-		explicit ArgsReader(Span<const std::uint8_t> payload) : payload_(payload) {}
+		explicit ArgsReader(helpers::Span<const std::uint8_t> payload) : payload_(payload) {}
 
 		/** @brief Returns true when all payload bytes have been consumed. */
 		constexpr bool at_end() const {
@@ -123,7 +121,7 @@ namespace licom::simpleargs {
 		 * @brief Reads a Bytes (0x0E) value as a byte span view into payload.
 		 * @param out Receives byte span over payload bytes on success.
 		 */
-		[[nodiscard]] Status read_bytes(Span<const std::uint8_t>& out);
+		[[nodiscard]] Status read_bytes(helpers::Span<const std::uint8_t>& out);
 
 		/**
 		 * @brief Reads an Array (0x0F) value as an ArrayView into payload.
@@ -137,14 +135,14 @@ namespace licom::simpleargs {
 		 * @param values Optional output counter for top-level values decoded.
 		 * @return Status::Ok if valid, or a structural/value error status.
 		 */
-		static [[nodiscard]] Status validate(Span<const std::uint8_t> payload,
-		                              std::size_t* values = nullptr);
+		[[nodiscard]] static Status validate(helpers::Span<const std::uint8_t> payload,
+		                                     std::size_t* values = nullptr);
 
 	private:
 		[[nodiscard]] Status parse_one_(std::size_t start, std::size_t& end, Value* out) const;
 		[[nodiscard]] Status read_typed_value_(Type expected, Value& out);
 
-		Span<const std::uint8_t> payload_;
+		helpers::Span<const std::uint8_t> payload_;
 		std::size_t position_ = 0;
 	};
 

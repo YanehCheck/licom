@@ -11,8 +11,6 @@
 #include "licom/status.hpp"
 #include "licom/helpers/endian.hpp"
 
-using namespace licom::helpers;
-
 namespace licom::simpleargs {
 
 	/**
@@ -30,7 +28,8 @@ namespace licom::simpleargs {
 		 * @param size Number of elements in the array.
 		 * @param raw Byte span covering size * element_type.fixed_size() bytes.
 		 */
-		constexpr ArrayView(Type element_type, std::uint16_t size, Span<const std::uint8_t> raw)
+		constexpr ArrayView(Type element_type, std::uint16_t size,
+		                    helpers::Span<const std::uint8_t> raw)
 			: element_type_(element_type), size_(size), raw_(raw) {}
 
 		/** @brief Returns the array element type. */
@@ -44,7 +43,7 @@ namespace licom::simpleargs {
 		}
 
 		/** @brief Returns the underlying raw element byte span. */
-		constexpr Span<const std::uint8_t> raw() const {
+		constexpr helpers::Span<const std::uint8_t> raw() const {
 			return raw_;
 		}
 
@@ -77,32 +76,32 @@ namespace licom::simpleargs {
 				out = static_cast<std::int8_t>(*p);
 			}
 			else if constexpr (std::is_same_v<T, std::uint16_t>) {
-				out = load_le16(p);
+				out = helpers::load_le16(p);
 			}
 			else if constexpr (std::is_same_v<T, std::int16_t>) {
-				out = static_cast<std::int16_t>(load_le16(p));
+				out = static_cast<std::int16_t>(helpers::load_le16(p));
 			}
 			else if constexpr (std::is_same_v<T, std::uint32_t>) {
-				out = load_le32(p);
+				out = helpers::load_le32(p);
 			}
 			else if constexpr (std::is_same_v<T, std::int32_t>) {
-				out = static_cast<std::int32_t>(load_le32(p));
+				out = static_cast<std::int32_t>(helpers::load_le32(p));
 			}
 			else if constexpr (std::is_same_v<T, std::uint64_t>) {
-				out = load_le64(p);
+				out = helpers::load_le64(p);
 			}
 			else if constexpr (std::is_same_v<T, std::int64_t>) {
-				out = static_cast<std::int64_t>(load_le64(p));
+				out = static_cast<std::int64_t>(helpers::load_le64(p));
 			}
 			else if constexpr (std::is_same_v<T, Half>) {
-				out = Half::from_bits(load_le16(p));
+				out = Half::from_bits(helpers::load_le16(p));
 			}
 			else if constexpr (std::is_same_v<T, float>) {
-				std::uint32_t bits = load_le32(p);
+				std::uint32_t bits = helpers::load_le32(p);
 				std::memcpy(&out, &bits, sizeof(out));
 			}
 			else if constexpr (std::is_same_v<T, double>) {
-				std::uint64_t bits = load_le64(p);
+				std::uint64_t bits = helpers::load_le64(p);
 				std::memcpy(&out, &bits, sizeof(out));
 			}
 			return Status::Ok;
@@ -113,7 +112,7 @@ namespace licom::simpleargs {
 		 * @param out Destination span of at least size() elements.
 		 * @return Status::Ok on success, or an error status without full copy on failure.
 		 */
-		template <typename T> [[nodiscard]] Status copy_to(Span<T> out) const {
+		template <typename T> [[nodiscard]] Status copy_to(helpers::Span<T> out) const {
 			if (type_of_v<T> != element_type_) {
 				return Status::TypeMismatch;
 			}
@@ -132,7 +131,7 @@ namespace licom::simpleargs {
 	private:
 		Type element_type_ = Type::void_type();
 		std::uint16_t size_ = 0;
-		Span<const std::uint8_t> raw_;
+		helpers::Span<const std::uint8_t> raw_;
 	};
 
 	/**
@@ -142,7 +141,7 @@ namespace licom::simpleargs {
 	struct Value final {
 		Type type = Type::void_type();
 		std::uint64_t bits = 0;
-		Span<const std::uint8_t> bytes;
+		helpers::Span<const std::uint8_t> bytes;
 		ArrayView array;
 
 		/** @brief Interprets stored bits as a boolean flag. */

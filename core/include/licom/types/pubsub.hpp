@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "licom/helpers/span.hpp"
+
 // This file contains pub/sub related Licom types used in the wire protocol, local state, and API.
 
 namespace licom::types {
@@ -29,7 +31,12 @@ namespace licom::types {
 	private:
 		std::uint16_t value_ = 0;
 	};
-	
+
+	struct PublishItem {
+		TopicId topic;
+		helpers::Span<const std::uint8_t> payload;
+	};
+
 	static_assert(sizeof(TopicId) == sizeof(std::uint16_t));
 	static_assert(std::is_trivially_copyable<TopicId>::value);
 	static_assert(std::is_standard_layout<TopicId>::value);

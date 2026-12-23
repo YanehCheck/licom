@@ -1,4 +1,8 @@
 licom_add_test(core_tests
+  core/peer_test.cpp
+
+  core/state/request_table_test.cpp
+
   core/helpers/span_test.cpp
   core/helpers/wrap_sequence_test.cpp
   core/helpers/endian_test.cpp
@@ -10,6 +14,7 @@ licom_add_test(core_tests
   core/wire/capabilities_test.cpp
   core/wire/header_test.cpp
   core/wire/sections_test.cpp
+  core/wire/message_test.cpp
 
   core/simpleargs/half_test.cpp
   core/simpleargs/reader_test.cpp
@@ -17,3 +22,15 @@ licom_add_test(core_tests
   core/simpleargs/type_test.cpp
   core/simpleargs/writer_test.cpp
 )
+
+licom_add_test(sim_tests
+  sim/sim_harness_test.cpp
+  sim/node_identity_test.cpp
+  sim/node_pubsub_test.cpp
+  sim/node_requests_test.cpp
+  sim/node_reliability_test.cpp
+  sim/node_rx_pipeline_test.cpp
+  sim/node_lifecycle_test.cpp
+)
+
+target_include_directories(sim_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

@@ -9,6 +9,7 @@
 #include "licom/wire/writer.hpp"
 
 using namespace licom;
+using namespace licom::helpers;
 using namespace licom::wire;
 using namespace licom::types;
 
@@ -257,12 +258,11 @@ TEST(SolicitationSection, EncodeRejectsInvalidFlagPayloadAndSmallBuffer) {
 	SolicitationSection valid_probe{};
 	valid_probe.probe = true;
 	valid_probe.payload = Span<const std::uint8_t>(&byte, 1u);
-	Writer small_writer(buf, SolicitationSection::kHeaderSize); // missing the 1 payload byte
+	Writer small_writer(buf, SolicitationSection::kHeaderSize);
 	EXPECT_EQ(valid_probe.encode(small_writer), Status::BufferFull);
 }
 
 // ADVERTISEMENT -----------------------------------------------------------------------
-
 
 TEST(AdvertisementSection, EncodeDecodeRoundTripWithPayload) {
 	const std::uint8_t uid[8] = { 0xA1u, 0xB2u, 0xC3u, 0xD4u, 0xE5u, 0xF6u, 0x07u, 0x18u };

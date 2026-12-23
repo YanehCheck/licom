@@ -17,6 +17,7 @@ namespace licom {
 		TypeMismatch,     // Decoded type does not match expected type.
 		UnknownExtensionSection, // Unrecognized extension section ID.
 		UnknownSection,   // Unrecognized section ID or field ID.
+		TooLarge,          // A value exceeds the maximum of dest allowed.
 		BufferFull,       // Output buffer too small.
 		NoResources,      // A table or queue is full.
 		NotFound,         // A requested resource does not exist.
@@ -24,6 +25,9 @@ namespace licom {
 		Unauthorized,     // A request is not authorized.
 		Security,         // tag or replay check failed
 		Busy,
+		WouldBlock,       // Non-blocking operation would block.
+		TransportError,   // A transport-level error occurred.
+		AlreadyExists,    // A resource already exists.
 	};
 
     constexpr bool ok(Status s) { return s == Status::Ok; }

@@ -6,12 +6,11 @@
 #include "licom/status.hpp"
 #include "licom/helpers/endian.hpp"
 
-using namespace licom::helpers;
-
 namespace licom::wire {
 	class Reader {
 	public:
 		constexpr Reader(const std::uint8_t* data, std::size_t size) : data_(data), size_(size) {}
+		explicit constexpr Reader(helpers::Span<const std::uint8_t> data) : data_(data.data()), size_(data.size()) {}
 
 		constexpr std::size_t remaining() const { return size_ - position_; }
 
@@ -32,7 +31,7 @@ namespace licom::wire {
 		[[nodiscard]] Status u16(std::uint16_t& out) {
 			if (remaining() < 2)
 				return Status::Truncated;
-			out = load_le16(data_ + position_);
+			out = helpers::load_le16(data_ + position_);
 			position_ += 2;
 			return Status::Ok;
 		}
@@ -40,7 +39,7 @@ namespace licom::wire {
 		[[nodiscard]] Status u32(std::uint32_t& out) {
 			if (remaining() < 4)
 				return Status::Truncated;
-			out = load_le32(data_ + position_);
+			out = helpers::load_le32(data_ + position_);
 			position_ += 4;
 			return Status::Ok;
 		}
@@ -48,15 +47,15 @@ namespace licom::wire {
 		[[nodiscard]] Status u64(std::uint64_t& out) {
 			if (remaining() < 8)
 				return Status::Truncated;
-			out = load_le64(data_ + position_);
+			out = helpers::load_le64(data_ + position_);
 			position_ += 8;
 			return Status::Ok;
 		}
 
-		[[nodiscard]] Status bytes(std::size_t n, Span<const std::uint8_t>& out) {
+		[[nodiscard]] Status bytes(std::size_t n, helpers::Span<const std::uint8_t>& out) {
 			if (remaining() < n)
 				return Status::Truncated;
-			out = Span<const std::uint8_t>(data_ + position_, n);
+			out = helpers::Span<const std::uint8_t>(data_ + position_, n);
 			position_ += n;
 			return Status::Ok;
 		}

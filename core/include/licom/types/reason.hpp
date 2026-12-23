@@ -146,7 +146,7 @@ namespace licom::types {
 	 * @return The corresponding nack reason, or std::nullopt if the status is not convertible to a
 	 * nack reason.
 	 */
-	constexpr std::optional<NackReason> to_nack_reason(Status s) {
+	constexpr NackReason to_nack_reason(Status s) {
 		switch (s) {
 			case Status::Truncated:
 			case Status::BadLength:
@@ -175,9 +175,11 @@ namespace licom::types {
 				return NackReason::busy();
 			case Status::Ok:
 			case Status::BufferFull:
-				return std::nullopt;
+			case Status::WouldBlock:
+			case Status::TransportError:
+				return NackReason::unspecified();
 		}
-		return std::nullopt; // unreachable; keeps compilers quiet
+		return NackReason::unspecified(); // unreachable; keeps compilers quiet
 	}
 
 } // namespace licom::types

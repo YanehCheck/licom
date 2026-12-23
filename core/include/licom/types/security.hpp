@@ -1,9 +1,9 @@
 #pragma once
-#include "licom/helpers/wrap_sequence.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
-using licom::helpers::WrapSequence;
+#include "licom/helpers/wrap_sequence.hpp"
 
 // This file contains security-related Licom types used in the wire protocol, local state, and API.
 
@@ -40,6 +40,7 @@ namespace licom::types {
 			ReservedE = 0xE,
 			ReservedF = 0xF,
 		};
+
 
 		constexpr SecuritySuite() = default;
 
@@ -152,7 +153,7 @@ namespace licom::types {
 		Suite suite_ = Suite::Reserved0;
 	};
 
-	using CryptoSequence = WrapSequence<std::uint32_t, struct CryptoSequenceTag>;
+	using CryptoSequence = helpers::WrapSequence<std::uint32_t, struct CryptoSequenceTag>;
 
 	static_assert(sizeof(SecuritySuite) == sizeof(std::uint8_t));
 	static_assert(std::is_trivially_copyable_v<SecuritySuite>);

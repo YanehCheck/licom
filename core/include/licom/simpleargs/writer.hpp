@@ -10,8 +10,6 @@
 #include "licom/helpers/span.hpp"
 #include "licom/wire/writer.hpp"
 
-using licom::helpers::Span;
-
 namespace licom::simpleargs {
 
 	/** @brief Returns encoded byte size for a Void or fixed-width scalar SimpleArgs value. */
@@ -90,13 +88,13 @@ namespace licom::simpleargs {
 		 * @brief Encodes a Bytes (0x0E) value from a byte span.
 		 * @param b Raw byte span (length must fit in u16).
 		 */
-		void put_bytes(Span<const std::uint8_t> b);
+		void put_bytes(helpers::Span<const std::uint8_t> b);
 
 		/**
 		 * @brief Encodes a complete homogeneous array from a span of elements.
 		 * @param elements Element span; cannot be called while streaming an array.
 		 */
-		template <typename T> void put_array(Span<const T> elements) {
+		template <typename T> void put_array(helpers::Span<const T> elements) {
 			if (!ok()) {
 				return;
 			}

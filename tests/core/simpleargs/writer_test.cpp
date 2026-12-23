@@ -10,6 +10,7 @@
 
 using namespace licom;
 using namespace licom::simpleargs;
+using namespace licom::helpers;
 
 namespace {
 
@@ -45,7 +46,7 @@ TEST(SimpleArgsWriter, GoldenBytes) {
 	EXPECT_EQ(std::memcmp(buffer.data(), expected, sizeof(expected)), 0);
 }
 
-TEST(SimpleArgsWriter, StreamingMisuseFails) {
+TEST(SimpleArgsWriter, TooFewStreamedElementsFails) {
 	std::array<std::uint8_t, 32> buffer{};
 	wire::Writer raw(buffer.data(), buffer.size());
 	ArgsWriter writer(raw);

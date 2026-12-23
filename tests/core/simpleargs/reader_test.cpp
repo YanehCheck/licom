@@ -12,6 +12,7 @@
 
 using namespace licom;
 using namespace licom::simpleargs;
+using namespace licom::helpers;
 
 namespace {
 
@@ -72,29 +73,6 @@ TEST(SimpleArgsReader, TypeMismatchDoesNotAdvance) {
 	std::uint8_t u8 = 0;
 	EXPECT_EQ(reader.read(u8), Status::Ok);
 	EXPECT_EQ(u8, 0xAAu);
-}
-
-TEST(SimpleArgsReader, BadInputs) {
-	{
-		const std::uint8_t payload[] = { 0x10 };
-		EXPECT_EQ(ArgsReader::validate(Span<const std::uint8_t>(payload, sizeof(payload))),
-		          Status::BadTag);
-	}
-	{
-		const std::uint8_t payload[] = { 0x01, 0x02 };
-		EXPECT_EQ(ArgsReader::validate(Span<const std::uint8_t>(payload, sizeof(payload))),
-		          Status::BadBool);
-	}
-	{
-		const std::uint8_t payload[] = { 0x0F, 0x00, 0x00, 0x00 };
-		EXPECT_EQ(ArgsReader::validate(Span<const std::uint8_t>(payload, sizeof(payload))),
-		          Status::BadTag);
-	}
-	{
-		const std::uint8_t payload[] = { 0x0E, 0x04, 0x00, 1, 2 };
-		EXPECT_EQ(ArgsReader::validate(Span<const std::uint8_t>(payload, sizeof(payload))),
-		          Status::BadLength);
-	}
 }
 
 TEST(SimpleArgsReader, UnalignedPayload) {

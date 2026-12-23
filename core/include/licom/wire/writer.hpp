@@ -6,8 +6,6 @@
 #include "licom/status.hpp"
 #include "licom/helpers/endian.hpp"
 
-using namespace licom::helpers;
-
 namespace licom::wire {
 	class Writer {
 	public:
@@ -25,25 +23,25 @@ namespace licom::wire {
 		void u16(std::uint16_t v) {
 			if (!reserve(2))
 				return;
-			store_le16(data_ + position_, v);
+			helpers::store_le16(data_ + position_, v);
 			position_ += 2;
 		}
 
 		void u32(std::uint32_t v) {
 			if (!reserve(4))
 				return;
-			store_le32(data_ + position_, v);
+			helpers::store_le32(data_ + position_, v);
 			position_ += 4;
 		}
 
 		void u64(std::uint64_t v) {
 			if (!reserve(8))
 				return;
-			store_le64(data_ + position_, v);
+			helpers::store_le64(data_ + position_, v);
 			position_ += 8;
 		}
 
-		void bytes(Span<const std::uint8_t> in) {
+		void bytes(helpers::Span<const std::uint8_t> in) {
 			if (!reserve(in.size()))
 				return;
 			if (in.size() != 0)

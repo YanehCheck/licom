@@ -2,6 +2,8 @@
 
 namespace licom::simpleargs {
 
+	using helpers::Span;
+
 	void ArgsWriter::put_void() {
 		if (!ok()) {
 			return;

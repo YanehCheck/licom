@@ -15,8 +15,6 @@
 #include "licom/wire/writer.hpp"
 #include "licom/types/capabilities.hpp"
 
-using namespace licom::types;
-
 namespace licom::wire {
 	/**
 	 * @brief Wire layout of the SECURITY message section (stype 0x0, Section 4.1).
@@ -30,13 +28,13 @@ namespace licom::wire {
 		inline static constexpr std::uint8_t kSectionTypeBits = 0x00u;
 
 		/** @brief Security suite. */
-		SecuritySuite suite{};
+		types::SecuritySuite suite{};
 
 		/** @brief Pre-shared key identifier. */
 		std::uint8_t key_id = 0;
 
 		/** @brief Cryptographic sequence counter. */
-		CryptoSequence crypto_seq{};
+		types::CryptoSequence crypto_seq{};
 
 		/**
 		 * @brief Decodes a SecuritySection from the reader.
@@ -80,10 +78,10 @@ namespace licom::wire {
 		bool nack = false;
 
 		/** @brief NACK reason code (0 when N=0). */
-		NackReason reason{};
+		types::NackReason reason{};
 
 		/** @brief Sequence number of the acknowledged message. */
-		SequenceNumber seq{};
+		types::SequenceNumber seq{};
 
 		/**
 		 * @brief Decodes an AckSection from the reader.
@@ -128,10 +126,10 @@ namespace licom::wire {
 		bool probe = false;
 
 		/** @brief Target/probed node identifier. */
-		NodeId target_id{};
+		types::NodeId target_id{};
 
 		/** @brief Non-owning view of the solicitation payload bytes. */
-		Span<const std::uint8_t> payload{};
+		helpers::Span<const std::uint8_t> payload{};
 
 		/**
 		 * @brief Decodes a SolicitationSection from the reader.
@@ -177,10 +175,10 @@ namespace licom::wire {
 		std::uint16_t ttl = 0;
 
 		/** @brief Advertised 64-bit node capabilities and requirements. */
-		Capabilities capabilities{};
+		types::Capabilities capabilities{};
 
 		/** @brief Non-owning view of the advertisement payload bytes. */
-		Span<const std::uint8_t> payload{};
+		helpers::Span<const std::uint8_t> payload{};
 
 		/**
 		 * @brief Decodes an AdvertisementSection from the reader.
@@ -216,7 +214,7 @@ namespace licom::wire {
 		bool unsubscribe = false;
 
 		/** @brief Target topic identifier. */
-		TopicId topic_id{};
+		types::TopicId topic_id{};
 
 		/**
 		 * @brief Decodes a SubscribeSection from the reader.
@@ -255,10 +253,10 @@ namespace licom::wire {
 		inline static constexpr std::uint8_t kSectionTypeBits = 0x50u;
 
 		/** @brief Published topic identifier. */
-		TopicId topic_id{};
+		types::TopicId topic_id{};
 
 		/** @brief Non-owning view of the topic payload bytes. */
-		Span<const std::uint8_t> payload{};
+		helpers::Span<const std::uint8_t> payload{};
 
 		/**
 		 * @brief Decodes a PublishSection from the reader.
@@ -293,16 +291,16 @@ namespace licom::wire {
 		inline static constexpr std::uint8_t kSectionTypeBits = 0x60u;
 
 		/** @brief Application service identifier (3 bits). */
-		ApplicationService srv{};
+		types::ApplicationService srv{};
 
 		/** @brief Transaction identifier. */
-		TransactionId tx_id{};
+		types::TransactionId tx_id{};
 
 		/** @brief Target endpoint identifier. */
-		EndpointId endpoint_id{};
+		types::EndpointId endpoint_id{};
 
 		/** @brief Non-owning view of the service payload bytes. */
-		Span<const std::uint8_t> payload{};
+		helpers::Span<const std::uint8_t> payload{};
 
 		/**
 		 * @brief Decodes a RequestSection from the reader.
@@ -337,16 +335,16 @@ namespace licom::wire {
 		inline static constexpr std::uint8_t kSectionTypeBits = 0x70u;
 
 		/** @brief Mirrored application service identifier (3 bits). */
-		ApplicationService srv{};
+		types::ApplicationService srv{};
 
 		/** @brief Mirrored transaction identifier. */
-		TransactionId tx_id{};
+		types::TransactionId tx_id{};
 
 		/** @brief Response status code. */
-		ResponseStatus status{};
+		types::ResponseStatus status{};
 
 		/** @brief Non-owning view of the service payload bytes. */
-		Span<const std::uint8_t> payload{};
+		helpers::Span<const std::uint8_t> payload{};
 
 		/**
 		 * @brief Decodes a ResponseSection from the reader.
@@ -382,7 +380,7 @@ namespace licom::wire {
 		bool time_in_seconds = false;
 
 		/** @brief Semantic timing type (3 bits). */
-		TimingType ttype{};
+		types::TimingType ttype{};
 
 		/** @brief Time value in microseconds or seconds. */
 		std::uint32_t time = 0;
@@ -414,13 +412,13 @@ namespace licom::wire {
 		bool critical = false;
 
 		/** @brief Vendor extension set identifier (3 bits). */
-		VendorExtensionSet vend = VendorExtensionSet::Specification;
+		types::VendorExtensionSet vend = types::VendorExtensionSet::Specification;
 
 		/** @brief Extension type identifier. */
-		ExtensionType etype{};
+		types::ExtensionType etype{};
 
 		/** @brief Non-owning view of the extension payload bytes. */
-		Span<const std::uint8_t> payload{};
+		helpers::Span<const std::uint8_t> payload{};
 
 		[[nodiscard]] static Status decode(Reader& in, ExtensionSection& out);
 		[[nodiscard]] Status encode(Writer& out) const;

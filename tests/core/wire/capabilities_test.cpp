@@ -42,6 +42,8 @@ TEST(Capabilities, FromConfigDefaultsAndOverrides) { // Uses the default configu
 		expected_svc |= Service::Diag;
 	if constexpr (kLease)
 		expected_svc |= Service::Lease;
+	if constexpr (kOta)
+		expected_svc |= Service::Ota;
 	EXPECT_EQ(default_caps.services, expected_svc);
 
 	if constexpr (kSecurity) {

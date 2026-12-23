@@ -79,9 +79,7 @@ static_assert(byte_swap(0x0102030405060708ULL) == 0x0807060504030201ULL);
 TEST(Endian, LittleAndBigEndianWireByteOrder) {
 	constexpr std::uint32_t value = 0x12345678u;
 
-	// Little-endian wire bytes (LSB first)
 	constexpr std::array<std::uint8_t, 4> le_bytes = { 0x78u, 0x56u, 0x34u, 0x12u };
-	// Big-endian wire bytes (MSB first)
 	constexpr std::array<std::uint8_t, 4> be_bytes = { 0x12u, 0x34u, 0x56u, 0x78u };
 
 	EXPECT_EQ(load_le32(le_bytes.data()), value);

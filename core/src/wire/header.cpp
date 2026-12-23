@@ -1,5 +1,7 @@
 #include "licom/wire/header.hpp"
 
+using namespace licom::types;
+
 namespace licom::wire {
 
 	namespace {

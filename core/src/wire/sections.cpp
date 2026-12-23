@@ -1,5 +1,6 @@
 #include "licom/wire/sections.hpp"
 
+using namespace licom::helpers;
 using namespace licom::types;
 
 namespace licom::wire {
@@ -312,8 +313,7 @@ namespace licom::wire {
 			return Status::BadValue;
 		}
 
-		const std::uint8_t srv_bits =
-			static_cast<std::uint8_t>((static_cast<std::uint8_t>(srv) & kSrvMask) << kSrvShift);
+		const std::uint8_t srv_bits = (srv.raw() & kSrvMask) << kSrvShift;
 		const std::uint8_t header_byte =
 			static_cast<std::uint8_t>(RequestSection::kSectionTypeBits | srv_bits);
 		const std::uint16_t length = static_cast<std::uint16_t>(payload.size());
@@ -364,8 +364,7 @@ namespace licom::wire {
 			return Status::BadValue;
 		}
 
-		const std::uint8_t srv_bits =
-			static_cast<std::uint8_t>((static_cast<std::uint8_t>(srv) & kSrvMask) << kSrvShift);
+		const std::uint8_t srv_bits = (srv.raw() & kSrvMask) << kSrvShift;
 		const std::uint8_t header_byte =
 			static_cast<std::uint8_t>(ResponseSection::kSectionTypeBits | srv_bits);
 		const std::uint16_t length = static_cast<std::uint16_t>(payload.size());

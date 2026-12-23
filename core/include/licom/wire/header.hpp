@@ -9,8 +9,6 @@
 #include "licom/wire/writer.hpp"
 #include "licom/wire/reader.hpp"
 
-using namespace licom::types;
-
 namespace licom::wire {
 	/**
 	 * @brief Common 8-byte wire header present at the start of every message (Section 3.2).
@@ -25,22 +23,22 @@ namespace licom::wire {
 		inline static constexpr std::size_t kSize = 8;
 
 		/** @brief Destination node identifier (`0xFFFF` for broadcast). */
-		NodeId destination = NodeId::broadcast();
+		types::NodeId destination = types::NodeId::broadcast();
 
 		/** @brief Sender node identifier (`0xFFFF` when unassigned). */
-		NodeId sender = NodeId::broadcast();
+		types::NodeId sender = types::NodeId::broadcast();
 
 		/** @brief Per-sender sequence number. */
-		SequenceNumber sequence{};
+		types::SequenceNumber sequence{};
 
 		/** @brief Sender restart epoch. */
-		RestartEpoch epoch{};
+		types::RestartEpoch epoch{};
 
 		/** @brief True if acknowledgment is requested (flag bit 3). */
 		bool ack_requested = false;
 
 		/** @brief Message priority (flag bits 2-0). */
-		Priority priority = Priority::default_value();
+		types::Priority priority = types::Priority::default_value();
 
 		/**
 		 * @brief Decodes a CommonHeader from the reader.
