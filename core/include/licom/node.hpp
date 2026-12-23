@@ -413,10 +413,6 @@ namespace licom {
 		                        helpers::Span<const state::EndpointEntry> table,
 		                        const state::SectionModifiers& modifiers);
 
-		/** @brief Returns true if a registered handler accepts @p ext. */
-		[[nodiscard]] bool is_extension_handled(types::NodeId sender,
-		                                        const wire::ExtensionSection& ext) const;
-
 		/** @brief Re-broadcasts SUBSCRIBE for all active local subscriptions. */
 		void resubscribe_all(types::Priority prio = types::Priority::default_value());
 
@@ -500,7 +496,6 @@ namespace licom {
 #if LICOM_ENABLE_OTA
 		helpers::Span<const state::EndpointEntry> ota_endpoints_{};
 #endif
-		helpers::Span<const state::ExtensionEntry> extension_handlers_{};
 		std::size_t active_server_requests_ = 0u;
 		bool piggybacked_ack_sent_ = false;
 

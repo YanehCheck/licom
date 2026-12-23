@@ -2,6 +2,7 @@
 
 #include "licom/helpers/endian.hpp"
 #include "licom/wire/sections.hpp"
+#include "licom/helpers/extensions.hpp"
 
 namespace licom {
 
@@ -856,7 +857,7 @@ namespace licom {
 
 				if (section.type == wire::SectionType::Extension) {
 					const auto& ext = section.data.extension;
-					if (ext.critical && !is_extension_handled(view.header.sender, ext)) {
+					if (ext.critical && !helpers::is_extension_supported(ext.vend, ext.etype)) {
 						if (!view.header.destination.is_broadcast() &&
 						    !view.header.sender.is_broadcast()) {
 							send_nack(view.header.sender, src, view.header.sequence,
@@ -865,6 +866,7 @@ namespace licom {
 						return;
 					}
 				}
+
 				else if (section.type == wire::SectionType::Timing) {
 #if !LICOM_ENABLE_TIMING
 					if (view.header.ack_requested) {
@@ -932,7 +934,19 @@ namespace licom {
 				return;
 			}
 			if (section.type == wire::SectionType::Extension) {
-				(void) pending.add_extension(section.data.extension);
+				const auto& ext = section.data.extension;
+				switch (helpers::classify_extension(ext.vend, ext.etype)) {
+					case helpers::ExtensionKind::Modifier:
+						(void) pending.add_extension(ext);
+						break;
+					case helpers::ExtensionKind::Standalone:
+						// Handle any standalone extension here if needed. Currently, no standalone
+						// extensions are defined.
+						break;
+					case helpers::ExtensionKind::Unsupported:
+						// C=0 already known, skip.
+						break;
+				}
 				continue;
 			}
 			if (section.type == wire::SectionType::Timing) {
@@ -1530,17 +1544,6 @@ namespace licom {
 				state_.inflight.at(i) = state::InflightEntry{};
 			}
 		}
-	}
-
-	bool Node::is_extension_handled(types::NodeId sender, const wire::ExtensionSection& ext) const {
-		for (std::size_t i = 0u; i < extension_handlers_.size(); ++i) {
-			const state::ExtensionEntry& entry = extension_handlers_[i];
-			if (entry.key.vend == ext.vend && entry.key.etype == ext.etype &&
-			    entry.handler != nullptr) {
-				return entry.handler(sender, ext, entry.user_ctx);
-			}
-		}
-		return false;
 	}
 
 	std::size_t Node::effective_tx_cap() const noexcept {

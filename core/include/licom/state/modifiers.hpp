@@ -16,36 +16,6 @@ namespace licom {
 } // namespace licom
 
 namespace licom::state {
-	/** @brief Identifies an extension by its vendor set and extension type. */
-	struct ExtensionKey {
-		types::VendorExtensionSet vend = types::VendorExtensionSet(0u);
-		types::ExtensionType etype = types::ExtensionType(0u);
-
-		constexpr bool operator==(const ExtensionKey& other) const noexcept {
-			return vend == other.vend && etype == other.etype;
-		}
-		constexpr bool operator!=(const ExtensionKey& other) const noexcept {
-			return !(*this == other);
-		}
-	};
-
-	static_assert(std::is_trivially_copyable_v<ExtensionKey>);
-	static_assert(std::is_standard_layout_v<ExtensionKey>);
-
-	/**
-	 * @brief Callback invoked to validate or handle a registered extension.
-	 * @return true if handled, false to treat the extension as unknown.
-	 */
-	using ExtensionHandler = bool (*)(types::NodeId sender, const wire::ExtensionSection& ext,
-	                                  void* user_ctx);
-
-	/** @brief Binds an extension key to a handler callback. */
-	struct ExtensionEntry {
-		ExtensionKey key{};
-		ExtensionHandler handler = nullptr;
-		void* user_ctx = nullptr;
-	};
-
 	/**
 	 * @brief Modifiers attached to the immediately following section.
 	 * @note Stored payloads point into the RX buffer and are only valid during the callback.

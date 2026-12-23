@@ -10,6 +10,7 @@
 #include "licom/state/endpoints.hpp"
 #include "licom/state/modifiers.hpp"
 #include "licom/types/base.hpp"
+#include "licom/types/modifiers.hpp"
 #include "licom/types/reason.hpp"
 #include "sim/sim_clock.hpp"
 #include "sim/sim_network.hpp"
@@ -35,10 +36,9 @@ namespace {
 		return cfg;
 	}
 
-	// ---- Endpoint handlers ------------------------------------------------
-
 	ResponseStatus echo_handler(NodeId, Bytes payload, helpers::Span<std::uint8_t> out,
-	                            std::size_t& out_len, const state::SectionModifiers& modifiers, void*) {
+	                            std::size_t& out_len, const state::SectionModifiers& modifiers,
+	                            void*) {
 		if (payload.size() > out.size()) {
 			out_len = 0u;
 			return ResponseStatus::error();
@@ -49,8 +49,7 @@ namespace {
 	}
 
 	ResponseStatus error_handler(NodeId, Bytes, helpers::Span<std::uint8_t>, std::size_t& out_len,
-	                             const state::SectionModifiers& modifiers,
-	                             void*) {
+	                             const state::SectionModifiers& modifiers, void*) {
 		out_len = 0u;
 		return ResponseStatus::error();
 	}
@@ -58,7 +57,8 @@ namespace {
 	std::size_t g_room = 0u; // output size last offered to fill_handler
 
 	ResponseStatus fill_handler(NodeId, Bytes, helpers::Span<std::uint8_t> out,
-	                            std::size_t& out_len, const state::SectionModifiers& modifiers, void*) {
+	                            std::size_t& out_len, const state::SectionModifiers& modifiers,
+	                            void*) {
 		g_room = out.size();
 		std::fill(out.begin(), out.end(), std::uint8_t{ 0x5Au });
 		out_len = out.size();
@@ -66,12 +66,11 @@ namespace {
 	}
 
 	ResponseStatus overclaim_handler(NodeId, Bytes, helpers::Span<std::uint8_t> out,
-	                                 std::size_t& out_len, const state::SectionModifiers& modifiers, void*) {
+	                                 std::size_t& out_len, const state::SectionModifiers& modifiers,
+	                                 void*) {
 		out_len = out.size() + 1u; // claims too much without writing out of bounds
 		return ResponseStatus::ok();
 	}
-
-	// ---- Callback capture -------------------------------------------------
 
 	struct RespCapture {
 		bool got_response = false;
@@ -109,8 +108,6 @@ namespace {
 			self->failures++;
 		}
 	};
-
-	// ---- Fixture ----------------------------------------------------------
 
 	class NodeReqResp : public ::testing::Test {
 	protected:
@@ -170,8 +167,6 @@ namespace {
 			ASSERT_EQ(client.poll(), Status::Ok);
 		}
 
-		// -- Actions --
-
 		Status request(Bytes payload, std::uint16_t endpoint = 1u) {
 			return client.request(server_id, EndpointId(endpoint), payload,
 			                      &RespCapture::on_response, &RespCapture::on_failure, &cap,
@@ -182,8 +177,6 @@ namespace {
 			clk.advance_ms(ms);
 			client.tick();
 		}
-
-		// -- Hand-built frames --
 
 		template <typename Section>
 		void inject(SimTransport& from, const state::LinkAddress& to, const wire::CommonHeader& hdr,
@@ -245,8 +238,6 @@ namespace {
 			return sections;
 		}
 
-		// -- Expectations --
-
 		void expect_response(ResponseStatus status, Bytes payload = Bytes{}) {
 			EXPECT_TRUE(cap.got_response);
 			EXPECT_FALSE(cap.got_failure);
@@ -277,6 +268,35 @@ namespace {
 			EXPECT_EQ(client.state().requests.size(), 1u);
 			EXPECT_EQ(client.state().inflight.size(), 1u);
 		}
+
+		template <typename... Sections>
+		void inject_multi(SimTransport& from, const state::LinkAddress& to,
+		                  const wire::CommonHeader& hdr, const Sections&... sections) {
+			std::array<std::uint8_t, 128u> buf{};
+			wire::MessageBuilder mb(helpers::Span<std::uint8_t>(buf.data(), buf.size()));
+			ASSERT_EQ(mb.write_header(hdr), Status::Ok);
+			(mb.write_section(sections), ...);
+			ASSERT_EQ(from.send_unicast(to, mb.written(), Priority::default_value()), Status::Ok);
+		}
+
+		wire::ExtensionSection make_aux_data(Bytes payload, bool critical = false) {
+			wire::ExtensionSection ext{};
+			ext.vend = types::VendorExtensionSet(0);
+			ext.critical = critical;
+			ext.etype = types::ExtensionType::aux_data();
+			ext.payload = payload;
+			return ext;
+		}
+
+		wire::ExtensionSection make_unknown_ext(std::uint8_t vend, std::uint8_t etype,
+		                                        bool critical, Bytes payload = Bytes{}) {
+			wire::ExtensionSection ext{};
+			ext.vend = types::VendorExtensionSet(vend);
+			ext.critical = critical;
+			ext.etype = types::ExtensionType(etype);
+			ext.payload = payload;
+			return ext;
+		}
 	};
 
 	struct RetryCtx {
@@ -295,7 +315,8 @@ namespace {
 	};
 
 	ResponseStatus huge_claim_handler(NodeId, Bytes, helpers::Span<std::uint8_t>,
-	                                  std::size_t& out_len, const state::SectionModifiers& modifiers, void*) {
+	                                  std::size_t& out_len,
+	                                  const state::SectionModifiers& modifiers, void*) {
 		out_len = LICOM_MAX_MESSAGE * 2u;
 		return ResponseStatus::ok();
 	}
@@ -606,7 +627,8 @@ TEST_F(NodeReqResp, DuplicateRequestRunsHandlerOnlyOnce) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	int call_count = 0;
 	auto counting_handler = [](NodeId, Bytes payload, helpers::Span<std::uint8_t> out,
-	                           std::size_t& out_len, const state::SectionModifiers& modifiers, void* user_ctx) -> ResponseStatus {
+	                           std::size_t& out_len, const state::SectionModifiers& modifiers,
+	                           void* user_ctx) -> ResponseStatus {
 		++(*static_cast<int*>(user_ctx));
 		std::copy(payload.begin(), payload.end(), out.begin());
 		out_len = payload.size();
@@ -841,3 +863,190 @@ TEST_F(NodeReqResp, HugeClaimedResponseLengthIsContained) {
 	EXPECT_FALSE(cap.got_response);
 	EXPECT_EQ(client.state().inflight.size(), 0u);
 }
+
+TEST_F(NodeReqResp, UnknownNonCriticalExtensionBeforeRequestIsSkipped) {
+	ASSERT_NO_FATAL_FAILURE(connect());
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT(1u, echo_handler));
+
+	auto hdr = header(client_id, server_id, 10u);
+	hdr.epoch = client.state().self_epoch;
+	hdr.ack_requested = true;
+
+	const std::array<std::uint8_t, 2u> ext_data{ 0x99u, 0x88u };
+	const std::array<std::uint8_t, 3u> req_data{ 0x11u, 0x22u, 0x33u };
+	wire::RequestSection req{};
+	req.srv = ApplicationService::message();
+	req.tx_id = TransactionId(7u);
+	req.endpoint_id = EndpointId(1u);
+	req.payload = as_bytes(req_data);
+
+	inject_multi(tr_cli, srv_addr, hdr, make_unknown_ext(3u, 0x42u, false, as_bytes(ext_data)),
+	             req);
+	ASSERT_EQ(server.poll(), Status::Ok);
+
+	const auto frame = next_frame(tr_cli);
+	ASSERT_EQ(frame.size(), 2u);
+	ASSERT_EQ(frame[0].type, wire::SectionType::Ack);
+	ASSERT_EQ(frame[1].type, wire::SectionType::Response);
+	EXPECT_EQ(frame[1].data.response.status, ResponseStatus::ok());
+	EXPECT_EQ(frame[1].data.response.tx_id, TransactionId(7u));
+	ASSERT_EQ(frame[1].data.response.payload.size(), req_data.size());
+	EXPECT_TRUE(std::equal(frame[1].data.response.payload.begin(),
+	                       frame[1].data.response.payload.end(), req_data.begin()));
+}
+
+TEST_F(NodeReqResp, UnknownCriticalExtensionDropsAndNacksUnsupported) {
+	ASSERT_NO_FATAL_FAILURE(connect());
+	int calls = 0;
+	auto counting_handler = [](NodeId, Bytes, helpers::Span<std::uint8_t>, std::size_t& out_len,
+	                           const state::SectionModifiers&, void* ctx) -> ResponseStatus {
+		++(*static_cast<int*>(ctx));
+		out_len = 0u;
+		return ResponseStatus::ok();
+	};
+	const std::array<state::EndpointEntry, 1u> eps{ { EndpointId(1u), counting_handler, &calls } };
+	server.set_message_endpoints(helpers::Span<const state::EndpointEntry>(eps.data(), eps.size()));
+
+	auto hdr = header(client_id, server_id, 10u);
+	hdr.epoch = client.state().self_epoch;
+	hdr.ack_requested = true;
+
+	wire::RequestSection req{};
+	req.srv = ApplicationService::message();
+	req.tx_id = TransactionId(1u);
+	req.endpoint_id = EndpointId(1u);
+
+	inject_multi(tr_cli, srv_addr, hdr, make_unknown_ext(2u, 0x77u, true), req);
+	ASSERT_EQ(server.poll(), Status::Ok);
+
+	EXPECT_EQ(calls, 0);
+	const auto frame = next_frame(tr_cli);
+	ASSERT_EQ(frame.size(), 1u);
+	ASSERT_EQ(frame[0].type, wire::SectionType::Ack);
+	EXPECT_TRUE(frame[0].data.ack.nack);
+	EXPECT_EQ(frame[0].data.ack.seq, SequenceNumber(10u));
+	EXPECT_EQ(frame[0].data.ack.reason, NackReason::unsupported());
+}
+
+TEST_F(NodeReqResp, AuxDataModifierPassedToEndpointAndScoped) {
+	ASSERT_NO_FATAL_FAILURE(connect());
+
+	struct Capture {
+		std::vector<std::vector<std::uint8_t>> seen_aux;
+		int call_count = 0;
+	} srv_cap;
+
+	auto aux_handler = [](NodeId, Bytes, helpers::Span<std::uint8_t>, std::size_t& out_len,
+	                      const state::SectionModifiers& modifiers, void* ctx) -> ResponseStatus {
+		auto* c = static_cast<Capture*>(ctx);
+		++c->call_count;
+		if (modifiers.has_modifier(types::ExtensionType::aux_data())) {
+			const auto* span = modifiers.get_modifier(types::ExtensionType::aux_data());
+			if (span != nullptr) {
+				c->seen_aux.emplace_back(span->begin(), span->end());
+			}
+		}
+		else {
+			c->seen_aux.emplace_back();
+		}
+		out_len = 0u;
+		return ResponseStatus::ok();
+	};
+	const std::array<state::EndpointEntry, 1u> eps{ { EndpointId(1u), aux_handler, &srv_cap } };
+	server.set_message_endpoints(helpers::Span<const state::EndpointEntry>(eps.data(), eps.size()));
+
+	const std::array<std::uint8_t, 3u> aux_bytes{ 0xCAu, 0xFEu, 0xBAu };
+	wire::RequestSection req1{};
+	req1.srv = ApplicationService::message();
+	req1.tx_id = TransactionId(1u);
+	req1.endpoint_id = EndpointId(1u);
+
+	wire::RequestSection req2{};
+	req2.srv = ApplicationService::message();
+	req2.tx_id = TransactionId(2u);
+	req2.endpoint_id = EndpointId(1u);
+
+	auto hdr = header(client_id, server_id, 10u);
+	hdr.epoch = client.state().self_epoch;
+	hdr.ack_requested = false;
+
+	// Batch: [AuxData] [req1] [req2] -> only req1 should see AuxData.
+	inject_multi(tr_cli, srv_addr, hdr, make_aux_data(as_bytes(aux_bytes)), req1, req2);
+	ASSERT_EQ(server.poll(), Status::Ok);
+
+	ASSERT_EQ(srv_cap.call_count, 2);
+	ASSERT_EQ(srv_cap.seen_aux.size(), 2u);
+	ASSERT_EQ(srv_cap.seen_aux[0].size(), aux_bytes.size());
+	EXPECT_TRUE(
+		std::equal(srv_cap.seen_aux[0].begin(), srv_cap.seen_aux[0].end(), aux_bytes.begin()));
+	EXPECT_TRUE(srv_cap.seen_aux[1].empty());
+}
+
+TEST_F(NodeReqResp, ChainedAuxDataUsesLastValueAndPassesResponseModifier) {
+	ASSERT_NO_FATAL_FAILURE(connect_fake_server(2000u));
+	ASSERT_EQ(request(Bytes{}), Status::Ok);
+
+	const std::array<std::uint8_t, 2u> aux_first{ 0x01u, 0x02u };
+	const std::array<std::uint8_t, 2u> aux_last{ 0xFEu, 0xEDu };
+
+	wire::ResponseSection resp{};
+	resp.srv = ApplicationService::message();
+	resp.tx_id = sent_tx;
+	resp.status = ResponseStatus::ok();
+
+	auto hdr = header(server_id, client_id, 1u);
+	hdr.epoch = fake_epoch;
+
+	inject_multi(tr_srv, cli_addr, hdr, make_aux_data(as_bytes(aux_first)),
+	             make_unknown_ext(4u, 0x01u, false), make_aux_data(as_bytes(aux_last)), resp);
+	ASSERT_EQ(client.poll(), Status::Ok);
+
+	expect_response(ResponseStatus::ok());
+	ASSERT_TRUE(cap.modifiers.has_modifier(types::ExtensionType::aux_data()));
+	const auto* got = cap.modifiers.get_modifier(types::ExtensionType::aux_data());
+	ASSERT_NE(got, nullptr);
+	ASSERT_EQ(got->size(), aux_last.size());
+	EXPECT_TRUE(std::equal(got->begin(), got->end(), aux_last.begin()));
+}
+
+#if !LICOM_ENABLE_TIMING
+TEST_F(NodeReqResp, TimingWithoutSupportNacksReliableAndIgnoresBestEffort) {
+	ASSERT_NO_FATAL_FAILURE(connect());
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT(1u, echo_handler));
+
+	wire::TimingSection timing{};
+	timing.time_in_seconds = false;
+	timing.type = wire::TimingType::Timestamp;
+	timing.time = 12345u;
+
+	wire::RequestSection req{};
+	req.srv = ApplicationService::message();
+	req.tx_id = TransactionId(1u);
+	req.endpoint_id = EndpointId(1u);
+
+	// Reliable -> NACK(UNSUPPORTED)
+	auto hdr_rel = header(client_id, server_id, 1u);
+	hdr_rel.ack_requested = true;
+	inject_multi(tr_cli, srv_addr, hdr_rel, timing, req);
+	ASSERT_EQ(server.poll(), Status::Ok);
+
+	const auto nack_frame = next_frame(tr_cli);
+	ASSERT_EQ(nack_frame.size(), 1u);
+	ASSERT_EQ(nack_frame[0].type, wire::SectionType::Ack);
+	EXPECT_TRUE(nack_frame[0].data.ack.nack);
+	EXPECT_EQ(nack_frame[0].data.ack.reason, NackReason::unsupported());
+
+	// Best-effort -> TIMING ignored, request executes normally.
+	auto hdr_be = header(client_id, server_id, 2u);
+	hdr_be.ack_requested = false;
+	req.tx_id = TransactionId(2u);
+	inject_multi(tr_cli, srv_addr, hdr_be, timing, req);
+	ASSERT_EQ(server.poll(), Status::Ok);
+
+	const auto resp_frame = next_frame(tr_cli);
+	ASSERT_EQ(resp_frame.size(), 1u);
+	ASSERT_EQ(resp_frame[0].type, wire::SectionType::Response);
+	EXPECT_EQ(resp_frame[0].data.response.tx_id, TransactionId(2u));
+	EXPECT_EQ(resp_frame[0].data.response.status, ResponseStatus::ok());
+}
+#endif
