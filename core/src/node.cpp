@@ -486,19 +486,20 @@ namespace licom {
 			helpers::Span<const types::TopicId>(topics.data(), topic_handlers_.size()), prio);
 	}
 
-	void Node::dispatch_publish(types::NodeId sender, const wire::PublishSection& pub) {
+	void Node::dispatch_publish(types::NodeId sender, const wire::PublishSection& pub,
+	                            const state::SectionModifiers& modifiers) {
 		if (!state_.subscriptions.contains(pub.topic_id)) {
 			return;
 		}
 		for (std::size_t i = 0u; i < topic_handlers_.size(); ++i) {
 			const state::TopicEntry& entry = topic_handlers_[i];
 			if (entry.id == pub.topic_id && entry.handler != nullptr) {
-				entry.handler(pub.topic_id, sender, pub.payload, entry.user_ctx);
+				entry.handler(pub.topic_id, sender, pub.payload, modifiers, entry.user_ctx);
 				return;
 			}
 		}
 		if (on_publish_ != nullptr) {
-			on_publish_(pub.topic_id, sender, pub.payload, on_publish_ctx_);
+			on_publish_(pub.topic_id, sender, pub.payload, modifiers, on_publish_ctx_);
 		}
 	}
 
@@ -837,6 +838,7 @@ namespace licom {
 		{
 			wire::SectionIterator it(view.sections);
 			wire::ParsedSection section{};
+			bool dangling_timing = false;
 			while (!it.done()) {
 				const Status sec_status = it.next(section);
 				if (sec_status != Status::Ok) {
@@ -851,7 +853,47 @@ namespace licom {
 					}
 					return;
 				}
+
+				if (section.type == wire::SectionType::Extension) {
+					const auto& ext = section.data.extension;
+					if (ext.critical && !is_extension_handled(view.header.sender, ext)) {
+						if (!view.header.destination.is_broadcast() &&
+						    !view.header.sender.is_broadcast()) {
+							send_nack(view.header.sender, src, view.header.sequence,
+							          types::NackReason::unsupported(), view.header.priority);
+						}
+						return;
+					}
+				}
+				else if (section.type == wire::SectionType::Timing) {
+#if !LICOM_ENABLE_TIMING
+					if (view.header.ack_requested) {
+						if (!view.header.destination.is_broadcast() &&
+						    !view.header.sender.is_broadcast()) {
+							send_nack(view.header.sender, src, view.header.sequence,
+							          types::NackReason::unsupported(), view.header.priority);
+						}
+						return;
+					}
+#else
+					dangling_timing = true;
+					// TODO(Phase 4): Reject reserved timing types with NACK(BAD_VALUE).
+					// TODO(Phase 4): Validate DELIVERY_DEADLINE has TIMESTAMP, else MALFORMED.
+#endif
+				}
+				else {
+					dangling_timing = false;
+				}
 			}
+
+#if LICOM_ENABLE_TIMING
+			if (dangling_timing) {
+				// TODO(Phase 4): Reject dangling TIMING modifier with NACK(MALFORMED).
+				(void) dangling_timing;
+			}
+#else
+			(void) dangling_timing;
+#endif
 		}
 
 		if (peer != nullptr) {
@@ -882,13 +924,25 @@ namespace licom {
 		}
 
 		piggybacked_ack_sent_ = false;
+		state::SectionModifiers pending{};
 		wire::SectionIterator it(view.sections);
 		wire::ParsedSection section{};
 		while (!it.done()) {
 			if (it.next(section) != Status::Ok) {
 				return;
 			}
-			handle_section(view.header, src, section);
+			if (section.type == wire::SectionType::Extension) {
+				(void) pending.add_extension(section.data.extension);
+				continue;
+			}
+			if (section.type == wire::SectionType::Timing) {
+#if LICOM_ENABLE_TIMING
+				// TODO(Phase 4): pending.apply_timing(section.data.timing);
+#endif
+				continue;
+			}
+			handle_section(view.header, src, section, pending);
+			pending.reset();
 		}
 
 		if (view.header.ack_requested && !piggybacked_ack_sent_ &&
@@ -898,28 +952,40 @@ namespace licom {
 	}
 
 	void Node::handle_section(const wire::CommonHeader& header, const state::LinkAddress& src,
-	                          const wire::ParsedSection& section) {
+	                          const wire::ParsedSection& section,
+	                          const state::SectionModifiers& modifiers) {
+		auto notify_control = [&]() {
+			if (modifiers.has_any() && on_control_modifiers_ != nullptr) {
+				on_control_modifiers_(section.type, header.sender, modifiers,
+				                      on_control_modifiers_ctx_);
+			}
+		};
+
 		switch (section.type) {
 			case wire::SectionType::Ack:
+				notify_control();
 				handle_ack(header, section.data.ack);
 				break;
 			case wire::SectionType::Solicitation:
+				notify_control();
 				handle_solicitation(header, src, section.data.solicitation);
 				break;
 			case wire::SectionType::Advertisement:
+				notify_control();
 				handle_advertisement(header, src, section.data.advertisement);
 				break;
 			case wire::SectionType::Subscribe:
+				notify_control();
 				handle_subscribe(header, src, section.data.subscribe);
 				break;
 			case wire::SectionType::Publish:
-				dispatch_publish(header.sender, section.data.publish);
+				dispatch_publish(header.sender, section.data.publish, modifiers);
 				break;
 			case wire::SectionType::Request:
-				handle_request(header, src, section.data.request);
+				handle_request(header, src, section.data.request, modifiers);
 				break;
 			case wire::SectionType::Response:
-				handle_response(header, section.data.response);
+				handle_response(header, section.data.response, modifiers);
 				break;
 			default:
 				break;
@@ -1127,38 +1193,39 @@ namespace licom {
 	}
 
 	void Node::handle_request(const wire::CommonHeader& header, const state::LinkAddress& src,
-	                          const wire::RequestSection& req) {
+	                          const wire::RequestSection& req,
+	                          const state::SectionModifiers& modifiers) {
 		if (header.sender.is_broadcast()) {
 			return;
 		}
 
 		switch (req.srv.raw() & 0x07u) {
-			case 0u: // MESSAGE (mandatory)
-				dispatch_endpoints(header, src, req, message_endpoints_);
+			case 0u: // MESSAGE
+				dispatch_endpoints(header, src, req, message_endpoints_, modifiers);
 				break;
 #if LICOM_ENABLE_RPC
 			case 1u: // RPC
-				dispatch_endpoints(header, src, req, rpc_endpoints_);
+				dispatch_endpoints(header, src, req, rpc_endpoints_, modifiers);
 				break;
 #endif
 #if LICOM_ENABLE_PARAM
 			case 2u: // PARAM
-				dispatch_endpoints(header, src, req, param_endpoints_);
+				dispatch_endpoints(header, src, req, param_endpoints_, modifiers);
 				break;
 #endif
 #if LICOM_ENABLE_DIAG
 			case 3u: // DIAG
-				dispatch_endpoints(header, src, req, diag_endpoints_);
+				dispatch_endpoints(header, src, req, diag_endpoints_, modifiers);
 				break;
 #endif
 #if LICOM_ENABLE_LEASE
 			case 4u: // LEASE
-				dispatch_endpoints(header, src, req, lease_endpoints_);
+				dispatch_endpoints(header, src, req, lease_endpoints_, modifiers);
 				break;
 #endif
 #if LICOM_ENABLE_OTA
 			case 5u: // OTA
-				dispatch_endpoints(header, src, req, ota_endpoints_);
+				dispatch_endpoints(header, src, req, ota_endpoints_, modifiers);
 				break;
 #endif
 			default:
@@ -1170,7 +1237,8 @@ namespace licom {
 
 	void Node::dispatch_endpoints(const wire::CommonHeader& header, const state::LinkAddress& src,
 	                              const wire::RequestSection& req,
-	                              helpers::Span<const state::EndpointEntry> table) {
+	                              helpers::Span<const state::EndpointEntry> table,
+	                              const state::SectionModifiers& modifiers) {
 		if (table.empty()) {
 			send_nack(header.sender, src, header.sequence, types::NackReason::not_found(),
 			          header.priority);
@@ -1217,7 +1285,7 @@ namespace licom {
 		std::size_t resp_len = 0u;
 		types::ResponseStatus resp_status = match->handler(
 			header.sender, req.payload, helpers::Span<std::uint8_t>(resp_buf.data(), room),
-			resp_len, match->user_ctx);
+			resp_len, modifiers, match->user_ctx);
 		--active_server_requests_;
 		// Clamp if the user makes a mistake and returns a length larger than the buffer.
 		resp_len = std::min(resp_len, resp_buf.size());
@@ -1230,8 +1298,8 @@ namespace licom {
 		}
 	}
 
-	void Node::handle_response(const wire::CommonHeader& header,
-	                           const wire::ResponseSection& resp) {
+	void Node::handle_response(const wire::CommonHeader& header, const wire::ResponseSection& resp,
+	                           const state::SectionModifiers& modifiers) {
 		const state::RequestEntry* entry = state_.requests.find(header.sender, resp.tx_id.raw());
 		if (entry == nullptr) {
 			return;
@@ -1241,7 +1309,7 @@ namespace licom {
 		(void) state_.inflight.remove(header.sender, entry->seq);
 		(void) state_.requests.remove(header.sender, resp.tx_id.raw());
 		if (cb != nullptr) {
-			cb(header.sender, resp.srv, resp.tx_id, resp.status, resp.payload, ctx);
+			cb(header.sender, resp.srv, resp.tx_id, resp.status, resp.payload, modifiers, ctx);
 		}
 	}
 
@@ -1462,6 +1530,17 @@ namespace licom {
 				state_.inflight.at(i) = state::InflightEntry{};
 			}
 		}
+	}
+
+	bool Node::is_extension_handled(types::NodeId sender, const wire::ExtensionSection& ext) const {
+		for (std::size_t i = 0u; i < extension_handlers_.size(); ++i) {
+			const state::ExtensionEntry& entry = extension_handlers_[i];
+			if (entry.key.vend == ext.vend && entry.key.etype == ext.etype &&
+			    entry.handler != nullptr) {
+				return entry.handler(sender, ext, entry.user_ctx);
+			}
+		}
+		return false;
 	}
 
 	std::size_t Node::effective_tx_cap() const noexcept {

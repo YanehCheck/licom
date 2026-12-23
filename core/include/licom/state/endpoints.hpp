@@ -9,6 +9,7 @@
 #include "licom/types/base.hpp"
 #include "licom/types/reason.hpp"
 #include "licom/types/requests.hpp"
+#include "licom/state/modifiers.hpp"
 
 namespace licom::state {
 
@@ -19,14 +20,15 @@ namespace licom::state {
 	 * @param payload     Non-owning view of the incoming request payload bytes.
 	 * @param out_buf     Scratch buffer for writing the response payload.
 	 * @param out_len     Set to the number of bytes written to @p out_buf.
+	 * @param modifiers Modifiers attached to the REQUEST section.
 	 * @param user_ctx    Optional user pointer from EndpointEntry::user_ctx.
 	 * @return Application-level ResponseStatus sent back in the RESPONSE section.
 	 */
 	using RequestHandler = types::ResponseStatus (*)(types::NodeId sender,
 	                                  helpers::Span<const std::uint8_t> payload,
 	                                  helpers::Span<std::uint8_t> out_buf, std::size_t& out_len,
-	                                  void* user_ctx);
-
+	                                                 const SectionModifiers& modifiers,
+	                                                 void* user_ctx);
 	/**
 	 * @brief Compile-time endpoint table entry
 	 * @details Scoped to a single ApplicationService; bind via Node::set_service_endpoints().

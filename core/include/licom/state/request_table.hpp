@@ -9,13 +9,14 @@
 #include "licom/types/base.hpp"
 #include "licom/types/requests.hpp"
 #include "licom/types/reason.hpp"
+#include "licom/state/modifiers.hpp"
 
 namespace licom::state {
 
 	/** @brief Plain C-style callback for incoming RESPONSE sections. */
 	using ResponseCallback = void (*)(types::NodeId sender, types::ApplicationService srv,
 	                                  types::TransactionId tx_id, types::ResponseStatus status,
-	                                  helpers::Span<const std::uint8_t> payload, void* user_ctx);
+	                                  helpers::Span<const std::uint8_t> payload, const state::SectionModifiers& modifiers, void* user_ctx);
 
 	/** @brief Callback invoked when an outgoing request times out (T_req) or is aborted. */
 	using RequestFailureCallback = void (*)(types::NodeId dest, types::ApplicationService srv,

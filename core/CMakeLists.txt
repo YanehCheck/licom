@@ -30,6 +30,7 @@ set(LICOM_MAX_MESSAGE       1472 CACHE STRING "Max message size handled (bytes)"
 set(LICOM_PRIORITY_LEVELS   8    CACHE STRING "Distinct priority levels: 1, 2, 4 or 8")
 set(LICOM_MAX_REQUESTS           8 CACHE STRING "Max concurrent outgoing client requests")
 set(LICOM_MAX_SERVER_CONCURRENCY 4 CACHE STRING "Max concurrent active server request handlers")
+set(LICOM_MAX_EXTENSIONS_PER_SECTION 4 CACHE STRING "Max modifier extensions per section")
 set_property(CACHE LICOM_PRIORITY_LEVELS PROPERTY STRINGS 1 2 4 8)
 
 if(NOT LICOM_PRIORITY_LEVELS MATCHES "^(1|2|4|8)$")

@@ -772,7 +772,7 @@ TEST_F(NodePubSub, TopicTableRoutesWithFallback) {
 	int hits = 0;
 	const std::array<licom::state::TopicEntry, 1u> table{
 		{ { TopicId(101u),
-		    [](TopicId, NodeId, helpers::Span<const std::uint8_t>, void* ctx) {
+		    [](TopicId, NodeId, helpers::Span<const std::uint8_t>, const state::SectionModifiers& modifiers, void* ctx) {
 				++*static_cast<int*>(ctx);
 			},
 		    &hits } }

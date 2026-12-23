@@ -6,6 +6,7 @@
 #include <optional>
 
 #include "licom/config.hpp"
+#include "licom/status.hpp"
 #include "licom/helpers/span.hpp"
 #include "licom/interfaces/clock.hpp"
 #include "licom/interfaces/crypto.hpp"
@@ -15,7 +16,7 @@
 #include "licom/state/endpoints.hpp"
 #include "licom/state/link_state.hpp"
 #include "licom/state/topics.hpp"
-#include "licom/status.hpp"
+#include "licom/state/modifiers.hpp"
 #include "licom/types/base.hpp"
 #include "licom/types/capabilities.hpp"
 #include "licom/types/priority.hpp"
@@ -27,7 +28,13 @@ namespace licom {
 
 	/** @brief Plain C-style callback for incoming PUBLISH sections. */
 	using PublishCallback = void (*)(types::TopicId topic, types::NodeId sender,
-	                                 helpers::Span<const std::uint8_t> payload, void* user_ctx);
+	                                 helpers::Span<const std::uint8_t> payload,
+	                                 const state::SectionModifiers& modifiers, void* user_ctx);
+
+	/** @brief Optional observer invoked when a control section carries modifiers. */
+	using ControlModifierObserver = void (*)(wire::SectionType target_section, types::NodeId sender,
+	                                         const state::SectionModifiers& modifiers,
+	                                         void* user_ctx);
 
 	/** @brief Callback invoked when a reliable unicast message permanently fails or times out. */
 	using DeliveryFailureCallback = void (*)(types::NodeId dest, types::SequenceNumber seq,
@@ -382,7 +389,8 @@ namespace licom {
 		void handle_datagram(helpers::Span<const std::uint8_t> datagram,
 		                     const state::LinkAddress& src);
 		void handle_section(const wire::CommonHeader& header, const state::LinkAddress& src,
-		                    const wire::ParsedSection& section);
+		                    const wire::ParsedSection& section,
+		                    const state::SectionModifiers& modifiers);
 		void handle_ack(const wire::CommonHeader& header, const wire::AckSection& ack);
 		void handle_advertisement(const wire::CommonHeader& header, const state::LinkAddress& src,
 		                          const wire::AdvertisementSection& adv);
@@ -391,13 +399,23 @@ namespace licom {
 		void handle_subscribe(const wire::CommonHeader& header, const state::LinkAddress& src,
 		                      const wire::SubscribeSection& sub);
 		void handle_request(const wire::CommonHeader& header, const state::LinkAddress& src,
-		                    const wire::RequestSection& req);
-		void handle_response(const wire::CommonHeader& header, const wire::ResponseSection& resp);
+		                    const wire::RequestSection& req,
+		                    const state::SectionModifiers& modifiers);
+		void handle_response(const wire::CommonHeader& header, const wire::ResponseSection& resp,
+		                     const state::SectionModifiers& modifiers);
+
+		void dispatch_publish(types::NodeId sender, const wire::PublishSection& pub,
+		                      const state::SectionModifiers& modifiers);
 
 		/** @brief Looks up and invokes the handler matching req.endpoint_id in @p table. */
 		void dispatch_endpoints(const wire::CommonHeader& header, const state::LinkAddress& src,
 		                        const wire::RequestSection& req,
-		                        helpers::Span<const state::EndpointEntry> table);
+		                        helpers::Span<const state::EndpointEntry> table,
+		                        const state::SectionModifiers& modifiers);
+
+		/** @brief Returns true if a registered handler accepts @p ext. */
+		[[nodiscard]] bool is_extension_handled(types::NodeId sender,
+		                                        const wire::ExtensionSection& ext) const;
 
 		/** @brief Re-broadcasts SUBSCRIBE for all active local subscriptions. */
 		void resubscribe_all(types::Priority prio = types::Priority::default_value());
@@ -482,6 +500,7 @@ namespace licom {
 #if LICOM_ENABLE_OTA
 		helpers::Span<const state::EndpointEntry> ota_endpoints_{};
 #endif
+		helpers::Span<const state::ExtensionEntry> extension_handlers_{};
 		std::size_t active_server_requests_ = 0u;
 		bool piggybacked_ack_sent_ = false;
 
@@ -512,6 +531,8 @@ namespace licom {
 		void* on_peer_event_ctx_ = nullptr;
 		NodeFailureCallback on_node_failure_ = nullptr;
 		void* on_node_failure_ctx_ = nullptr;
+		ControlModifierObserver on_control_modifiers_ = nullptr;
+		void* on_control_modifiers_ctx_ = nullptr;
 
 		// Reusable static RX/TX datagram buffers
 		std::array<std::uint8_t, LICOM_MAX_MESSAGE> rx_buf_{};

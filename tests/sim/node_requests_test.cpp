@@ -8,6 +8,7 @@
 
 #include "licom/node.hpp"
 #include "licom/state/endpoints.hpp"
+#include "licom/state/modifiers.hpp"
 #include "licom/types/base.hpp"
 #include "licom/types/reason.hpp"
 #include "sim/sim_clock.hpp"
@@ -37,7 +38,7 @@ namespace {
 	// ---- Endpoint handlers ------------------------------------------------
 
 	ResponseStatus echo_handler(NodeId, Bytes payload, helpers::Span<std::uint8_t> out,
-	                            std::size_t& out_len, void*) {
+	                            std::size_t& out_len, const state::SectionModifiers& modifiers, void*) {
 		if (payload.size() > out.size()) {
 			out_len = 0u;
 			return ResponseStatus::error();
@@ -48,6 +49,7 @@ namespace {
 	}
 
 	ResponseStatus error_handler(NodeId, Bytes, helpers::Span<std::uint8_t>, std::size_t& out_len,
+	                             const state::SectionModifiers& modifiers,
 	                             void*) {
 		out_len = 0u;
 		return ResponseStatus::error();
@@ -56,7 +58,7 @@ namespace {
 	std::size_t g_room = 0u; // output size last offered to fill_handler
 
 	ResponseStatus fill_handler(NodeId, Bytes, helpers::Span<std::uint8_t> out,
-	                            std::size_t& out_len, void*) {
+	                            std::size_t& out_len, const state::SectionModifiers& modifiers, void*) {
 		g_room = out.size();
 		std::fill(out.begin(), out.end(), std::uint8_t{ 0x5Au });
 		out_len = out.size();
@@ -64,7 +66,7 @@ namespace {
 	}
 
 	ResponseStatus overclaim_handler(NodeId, Bytes, helpers::Span<std::uint8_t> out,
-	                                 std::size_t& out_len, void*) {
+	                                 std::size_t& out_len, const state::SectionModifiers& modifiers, void*) {
 		out_len = out.size() + 1u; // claims too much without writing out of bounds
 		return ResponseStatus::ok();
 	}
@@ -81,9 +83,11 @@ namespace {
 		NackReason fail_reason{};
 		std::vector<std::uint8_t> payload;
 		uint32_t failures = 0u;
+		state::SectionModifiers modifiers{};
 
 		static void on_response(NodeId sender, ApplicationService srv, TransactionId tx_id,
-		                        ResponseStatus status, Bytes payload, void* user_ctx) {
+		                        ResponseStatus status, Bytes payload,
+		                        const state::SectionModifiers& modifiers, void* user_ctx) {
 			auto* self = static_cast<RespCapture*>(user_ctx);
 			self->got_response = true;
 			self->peer = sender;
@@ -91,6 +95,7 @@ namespace {
 			self->tx_id = tx_id;
 			self->status = status;
 			self->payload.assign(payload.begin(), payload.end());
+			self->modifiers = modifiers;
 		}
 
 		static void on_failure(NodeId dest, ApplicationService srv, TransactionId tx_id,
@@ -290,7 +295,7 @@ namespace {
 	};
 
 	ResponseStatus huge_claim_handler(NodeId, Bytes, helpers::Span<std::uint8_t>,
-	                                  std::size_t& out_len, void*) {
+	                                  std::size_t& out_len, const state::SectionModifiers& modifiers, void*) {
 		out_len = LICOM_MAX_MESSAGE * 2u;
 		return ResponseStatus::ok();
 	}
@@ -601,7 +606,7 @@ TEST_F(NodeReqResp, DuplicateRequestRunsHandlerOnlyOnce) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	int call_count = 0;
 	auto counting_handler = [](NodeId, Bytes payload, helpers::Span<std::uint8_t> out,
-	                           std::size_t& out_len, void* user_ctx) -> ResponseStatus {
+	                           std::size_t& out_len, const state::SectionModifiers& modifiers, void* user_ctx) -> ResponseStatus {
 		++(*static_cast<int*>(user_ctx));
 		std::copy(payload.begin(), payload.end(), out.begin());
 		out_len = payload.size();
