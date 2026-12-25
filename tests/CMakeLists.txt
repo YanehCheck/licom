@@ -2,14 +2,19 @@ licom_add_test(core_tests
   core/peer_test.cpp
 
   core/state/request_table_test.cpp
+  core/state/rx_queue_test.cpp
 
   core/helpers/span_test.cpp
   core/helpers/wrap_sequence_test.cpp
   core/helpers/endian_test.cpp
+  core/helpers/nonce_test.cpp
 
   core/types/priority_test.cpp
   core/types/base_test.cpp
   core/types/security_test.cpp
+
+  core/security/crc32_test.cpp
+  core/security/key_store_test.cpp
 
   core/wire/capabilities_test.cpp
   core/wire/header_test.cpp
@@ -31,6 +36,9 @@ licom_add_test(sim_tests
   sim/node_reliability_test.cpp
   sim/node_rx_pipeline_test.cpp
   sim/node_lifecycle_test.cpp
+  sim/node_timing_test.cpp
+  sim/node_priority_test.cpp
+  sim/node_security_tx_test.cpp
 )
 
 target_include_directories(sim_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

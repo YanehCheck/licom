@@ -198,8 +198,8 @@ Target conformance order: **Cleanup → Core → Core+QoS → Core+Security → 
 - Enforce `max_rx` (and minimum 64 B rule for send-to-all); persist/increment epoch on startup
   and leave→rejoin (or random epoch when `V=1`).
 
-### Phase 3 — Pub/Sub, Request/Response & Extensions (`Core`)
 ### DONE
+### Phase 3 — Pub/Sub, Request/Response & Extensions (`Core`)
 - **Pub/Sub:**
   - Local subscription set (fixed capacity): filter incoming `PUBLISH` so only subscribed topics
     deliver to application.
@@ -207,21 +207,19 @@ Target conformance order: **Cleanup → Core → Core+QoS → Core+Security → 
     clear on peer restart/leave/timeout, reply `NACK(NOT_FOUND)` to unicast subscribe for an
     unserved topic, support multicast/broadcast or per-subscriber unicast publication modes.
   - Re-send active `SUBSCRIBE` when a publisher restarts/reappears if link lacks multicast/broadcast.
-### DONE
 - **Request/Response:**
   - Fixed-capacity client transaction table: unique 8-bit `tx_id` per target, `T_req` timeout,
     implicit ACK on matching `RESPONSE` (cancels retransmission), terminal NACK aborts.
   - Server dispatch: reject unsupported `srv` (`NACK(UNSUPPORTED)`), unknown endpoint
     (`NACK(NOT_FOUND)`), concurrency limit (`NACK(BUSY)`), access violation (`NACK(UNAUTHORIZED)`).
   - Support piggybacked ACK with fast `RESPONSE` and mandatory `MESSAGE` (`srv=0`) handler.
-### TBD
 - **Extensions (`0xF`):** track positional scope (preceding section/TIMING). Skip unknown `C=0`;
   discard message and NACK(`UNSUPPORTED`) on unknown `C=1`; expose `EAUXDATA` (`vend=0, etype=0`).
-### PARTIALLY DONE
 - **Batching helper:** allow batching multiple sections sharing priority and delivery class;
   prevent unintended recipient exposure.
 - *Milestone: verify `Core` conformance end-to-end in `tests/sim/` (loss, dup, reorder, restart, collision).*
 
+### DONE
 ### Phase 4 — Priorities & TIMING (`Core+QoS`)
 - Add bounded priority RX/TX queues scaled by `LICOM_PRIORITY_LEVELS` (`plvl`), mapping wire
   priorities via `Priority::effective()`. Strict priority + FIFO within level; REALTIME unthrottled;

@@ -12,6 +12,7 @@
 #include "licom/types/base.hpp"
 #include "licom/types/modifiers.hpp"
 #include "licom/types/reason.hpp"
+#include "node_test_helpers.hpp"
 #include "sim/sim_clock.hpp"
 #include "sim/sim_network.hpp"
 #include "sim/sim_random.hpp"
@@ -20,21 +21,10 @@
 namespace {
 	using namespace licom;
 	using namespace licom::sim;
+	using namespace licom::test;
 	using namespace licom::types;
 
 	using Bytes = helpers::Span<const std::uint8_t>;
-
-	template <std::size_t N> Bytes as_bytes(const std::array<std::uint8_t, N>& a) {
-		return Bytes(a.data(), a.size());
-	}
-
-	NodeConfig make_quiet_cfg(NodeId id) {
-		NodeConfig cfg{};
-		cfg.node_id = id;
-		cfg.startup_adv_count = 0u;
-		cfg.solicit_on_startup = false;
-		return cfg;
-	}
 
 	ResponseStatus echo_handler(NodeId, Bytes payload, helpers::Span<std::uint8_t> out,
 	                            std::size_t& out_len, const state::SectionModifiers& modifiers,
@@ -216,26 +206,7 @@ namespace {
 
 		// Sections of the next datagram queued for tr. Spans point into rx_buf.
 		std::vector<wire::ParsedSection> next_frame(SimTransport& tr) {
-			std::vector<wire::ParsedSection> sections;
-			state::LinkAddress src{};
-			wire::MessageView view{};
-			if (tr.receive(helpers::Span<std::uint8_t>(rx_buf.data(), rx_buf.size()), rx_len,
-			               src) != Status::Ok ||
-			    wire::MessageView::parse_with_suite_tag(Bytes(rx_buf.data(), rx_len), view) !=
-			        Status::Ok) {
-				ADD_FAILURE() << "no valid frame to read";
-				return sections;
-			}
-			wire::SectionIterator it(view.sections);
-			while (!it.done()) {
-				wire::ParsedSection sec{};
-				if (it.next(sec) != Status::Ok) {
-					ADD_FAILURE() << "bad section";
-					break;
-				}
-				sections.push_back(sec);
-			}
-			return sections;
+			return licom::test::next_frame(tr, rx_buf, rx_len);
 		}
 
 		void expect_response(ResponseStatus status, Bytes payload = Bytes{}) {
@@ -575,7 +546,7 @@ TEST_F(NodeReqResp, CustomPerRequestTimeoutOverridesDefault) {
 	ASSERT_NO_FATAL_FAILURE(connect_fake_server(10000u));
 	const std::array<std::uint8_t, 1u> data{ 0x99u };
 	ASSERT_EQ(client.request(server_id, EndpointId(1u), as_bytes(data), &RespCapture::on_response,
-	                         &RespCapture::on_failure, &cap, &sent_tx, Priority::default_value(),
+	                         &RespCapture::on_failure, &cap, &sent_tx, RequestOptions{},
 	                         250u),
 	          Status::Ok);
 
@@ -1050,3 +1021,49 @@ TEST_F(NodeReqResp, TimingWithoutSupportNacksReliableAndIgnoresBestEffort) {
 	EXPECT_EQ(resp_frame[0].data.response.status, ResponseStatus::ok());
 }
 #endif
+
+TEST_F(NodeReqResp, RequestOptionsSendsPrioAndAuxData) {
+	ASSERT_NO_FATAL_FAILURE(connect());
+
+	struct Capture {
+		bool called = false;
+		std::vector<std::uint8_t> aux;
+		std::vector<std::uint8_t> payload;
+	} srv_cap;
+
+	auto handler = [](NodeId, Bytes payload, helpers::Span<std::uint8_t>, std::size_t& out_len,
+	                  const state::SectionModifiers& modifiers, void* ctx) -> ResponseStatus {
+		auto* c = static_cast<Capture*>(ctx);
+		c->called = true;
+		c->payload.assign(payload.begin(), payload.end());
+		if (const auto* aux = modifiers.get_modifier(types::ExtensionType::aux_data());
+		    aux != nullptr) {
+			c->aux.assign(aux->begin(), aux->end());
+		}
+		out_len = 0u;
+		return ResponseStatus::ok();
+	};
+	const std::array<state::EndpointEntry, 1u> eps{ { EndpointId(1u), handler, &srv_cap } };
+	server.set_message_endpoints(helpers::Span<const state::EndpointEntry>(eps.data(), eps.size()));
+
+	const std::array<std::uint8_t, 2u> req_data{ 0x12u, 0x34u };
+	const std::array<std::uint8_t, 3u> aux_data{ 0xAAu, 0xBBu, 0xCCu };
+
+	RequestOptions opts{};
+	opts.prio = Priority(5u);
+	opts.aux_data = as_bytes(aux_data);
+
+	ASSERT_EQ(client.request(server_id, EndpointId(1u), as_bytes(req_data),
+	                         &RespCapture::on_response, &RespCapture::on_failure, &cap, &sent_tx,
+	                         opts),
+	          Status::Ok);
+	poll_both();
+
+	EXPECT_TRUE(srv_cap.called);
+	ASSERT_EQ(srv_cap.payload.size(), req_data.size());
+	EXPECT_TRUE(std::equal(srv_cap.payload.begin(), srv_cap.payload.end(), req_data.begin()));
+	ASSERT_EQ(srv_cap.aux.size(), aux_data.size());
+	EXPECT_TRUE(std::equal(srv_cap.aux.begin(), srv_cap.aux.end(), aux_data.begin()));
+	expect_response(ResponseStatus::ok());
+	expect_idle();
+}

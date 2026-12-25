@@ -26,14 +26,6 @@ namespace {
 	using namespace licom::types;
 	using namespace licom::wire;
 
-	NodeConfig make_quiet_cfg(NodeId id) {
-		NodeConfig cfg{};
-		cfg.node_id = id;
-		cfg.startup_adv_count = 0u;
-		cfg.solicit_on_startup = false;
-		return cfg;
-	}
-
 	// A node together with its transport, storage and received publications.
 	struct SimPeer {
 		SimPeer(SimNetwork& net, SimClock& clk, SimRandom& rng, std::uint8_t addr)
@@ -117,26 +109,7 @@ namespace {
 
 		// Sections of the next datagram queued for peer. Spans point into rx_buf.
 		std::vector<ParsedSection> next_frame(SimPeer& peer) {
-			std::vector<ParsedSection> sections;
-			state::LinkAddress src{};
-			MessageView view{};
-			if (peer.tr.receive(helpers::Span<std::uint8_t>(rx_buf.data(), rx_buf.size()), rx_len,
-			                    src) != Status::Ok ||
-			    MessageView::parse(helpers::Span<const std::uint8_t>(rx_buf.data(), rx_len),
-			                       view) != Status::Ok) {
-				ADD_FAILURE() << "no valid frame to read";
-				return sections;
-			}
-			SectionIterator it(view.sections);
-			while (!it.done()) {
-				ParsedSection sec{};
-				if (it.next(sec) != Status::Ok) {
-					ADD_FAILURE() << "bad section";
-					break;
-				}
-				sections.push_back(sec);
-			}
-			return sections;
+			return licom::test::next_frame(peer.tr, rx_buf, rx_len);
 		}
 
 		// -- Expectations --
@@ -237,9 +210,9 @@ TEST_F(NodePubSub, MultipleSubscribersFanOut) {
 	ASSERT_EQ(s3.node.subscribe(topic_b), Status::Ok);
 	ASSERT_EQ(publish(pub, topic_a), Status::Ok);
 	ASSERT_EQ(publish(pub, topic_b), Status::Ok);
-	ASSERT_EQ(s1.node.poll(), Status::Ok);
-	ASSERT_EQ(s2.node.poll(), Status::Ok);
-	ASSERT_EQ(s3.node.poll(), Status::Ok);
+	drain(s1.node);	
+	drain(s2.node);
+	drain(s3.node);
 
 	ASSERT_EQ(s1.cap.items.size(), 1u);
 	EXPECT_EQ(s1.cap.items[0].topic, topic_a);
@@ -274,9 +247,10 @@ TEST_F(NodePubSub, LossyNetworkDuplicatesDeliveredOnce) {
 	EXPECT_EQ(sub.cap.items.size(), 1u);
 }
 
-#if LICOM_ENABLE_SUBSCRIBER_TRACKING
-
 TEST_F(NodePubSub, SingleSubscriberUsesUnicast) {
+#if !LICOM_ENABLE_SUBSCRIBER_TRACKING
+	GTEST_SKIP() << "needs: LICOM_ENABLE_SUBSCRIBER_TRACKING";
+#else
 	net.config().supports_multicast = false;
 	NodeConfig cfg = make_quiet_cfg(NodeId(1u));
 	cfg.always_unicast_publish = false;
@@ -306,9 +280,13 @@ TEST_F(NodePubSub, SingleSubscriberUsesUnicast) {
 
 	ASSERT_EQ(s2.node.unsubscribe(topic), Status::Ok);
 	publish_and_expect(1u, 0u); // back to unicast
+#endif
 }
 
 TEST_F(NodePubSub, AlwaysUnicastPublishFanOut) {
+#if !LICOM_ENABLE_SUBSCRIBER_TRACKING
+	GTEST_SKIP() << "needs: LICOM_ENABLE_SUBSCRIBER_TRACKING";
+#else
 	NodeConfig cfg = make_quiet_cfg(NodeId(1u));
 	cfg.always_unicast_publish = true;
 	SimPeer& pub = spawn(cfg);
@@ -334,9 +312,13 @@ TEST_F(NodePubSub, AlwaysUnicastPublishFanOut) {
 	EXPECT_EQ(s1.tr.pending_rx(), 1u);
 	EXPECT_EQ(s2.tr.pending_rx(), 1u);
 	EXPECT_EQ(other.tr.pending_rx(), 0u);
+#endif
 }
 
 TEST_F(NodePubSub, UnicastSubscribeNacksUnregisteredTopic) {
+#if !LICOM_ENABLE_SUBSCRIBER_TRACKING
+	GTEST_SKIP() << "needs: LICOM_ENABLE_SUBSCRIBER_TRACKING";
+#else
 	SimPeer& pub = spawn(1u);
 	SimPeer& sub = spawn(2u);
 	know(pub, sub);
@@ -352,9 +334,13 @@ TEST_F(NodePubSub, UnicastSubscribeNacksUnregisteredTopic) {
 	inject_subscribe(sub, pub, true, 2u, unknown);
 	ASSERT_EQ(pub.node.poll(), Status::Ok);
 	expect_nack(sub, NackReason::not_found(), 2u);
+#endif
 }
 
 TEST_F(NodePubSub, SubscriberTableFullNacksUnicast) {
+#if !LICOM_ENABLE_SUBSCRIBER_TRACKING
+	GTEST_SKIP() << "needs: LICOM_ENABLE_SUBSCRIBER_TRACKING";
+#else
 	SimPeer& pub = spawn(1u);
 	SimPeer& extra = spawn(2u);
 	know(pub, extra);
@@ -375,9 +361,13 @@ TEST_F(NodePubSub, SubscriberTableFullNacksUnicast) {
 	ASSERT_EQ(pub.node.poll(), Status::Ok);
 	expect_nack(extra, NackReason::no_resources(), 2u);
 	EXPECT_EQ(pub.node.state().subscribers.subscriber_count(topic), kMaxSubscribers);
+#endif
 }
 
 TEST_F(NodePubSub, ResubscribeOnPeerAppearedAndRestarted) {
+#if !LICOM_ENABLE_SUBSCRIBER_TRACKING
+	GTEST_SKIP() << "needs: LICOM_ENABLE_SUBSCRIBER_TRACKING";
+#else
 	net.config().supports_multicast = false;
 	SimPeer& pub = spawn(1u);
 	SimPeer& sub = spawn(2u);
@@ -407,9 +397,13 @@ TEST_F(NodePubSub, ResubscribeOnPeerAppearedAndRestarted) {
 	pub.tr.clear_rx();
 	ASSERT_EQ(sub2.node.poll(), Status::Ok);
 	EXPECT_EQ(pub.tr.pending_rx(), 0u);
+#endif
 }
 
 TEST_F(NodePubSub, SubscriberClearedOnLeaveRestartAndTimeout) {
+#if !LICOM_ENABLE_SUBSCRIBER_TRACKING
+	GTEST_SKIP() << "needs: LICOM_ENABLE_SUBSCRIBER_TRACKING";
+#else
 	NodeConfig cfg = make_quiet_cfg(NodeId(1u));
 	cfg.always_unicast_publish = true;
 	SimPeer& pub = spawn(cfg);
@@ -443,9 +437,13 @@ TEST_F(NodePubSub, SubscriberClearedOnLeaveRestartAndTimeout) {
 	clk.advance_ms(1001u);
 	pub.node.tick();
 	EXPECT_EQ(pub.node.state().subscribers.subscriber_count(topic), 0u);
+#endif
 }
 
 TEST_F(NodePubSub, UnknownSubscriberSkippedInUnicastPublish) {
+#if !LICOM_ENABLE_SUBSCRIBER_TRACKING
+	GTEST_SKIP() << "needs: LICOM_ENABLE_SUBSCRIBER_TRACKING";
+#else
 	NodeConfig cfg = make_quiet_cfg(NodeId(1u));
 	cfg.always_unicast_publish = true;
 	SimPeer& pub = spawn(cfg);
@@ -459,12 +457,13 @@ TEST_F(NodePubSub, UnknownSubscriberSkippedInUnicastPublish) {
 	ASSERT_EQ(publish(pub, topic), Status::Ok);
 
 	EXPECT_EQ(sub.tr.pending_rx(), 1u);
+#endif
 }
 
-#endif // LICOM_ENABLE_SUBSCRIBER_TRACKING
-
 TEST_F(NodePubSub, SingleSubscriberUsesBroadcastWhenUnicastDisabled) {
-#if LICOM_ENABLE_SUBSCRIBER_TRACKING
+#if !LICOM_ENABLE_SUBSCRIBER_TRACKING
+	GTEST_SKIP() << "needs: LICOM_ENABLE_SUBSCRIBER_TRACKING";
+#else
 	net.config().supports_multicast = false;
 	NodeConfig cfg = make_quiet_cfg(NodeId(1u));
 	cfg.always_unicast_publish = false;
@@ -483,9 +482,7 @@ TEST_F(NodePubSub, SingleSubscriberUsesBroadcastWhenUnicastDisabled) {
 
 	EXPECT_EQ(s1.tr.pending_rx(), 1u);
 	EXPECT_EQ(other.tr.pending_rx(), 1u);
-#else
-	GTEST_SKIP() << "LICOM_ENABLE_SUBSCRIBER_TRACKING is disabled";
-#endif // LICOM_ENABLE_SUBSCRIBER_TRACKING
+#endif
 }
 
 TEST_F(NodePubSub, JoinFailureAbortsSubscribe) {
@@ -543,10 +540,10 @@ TEST_F(NodePubSub, SubscribeAndUnsubscribeMultipleBatched) {
 
 	for (TopicId t : topics) {
 		ASSERT_EQ(publish(pub, t), Status::Ok);
-	}
-	ASSERT_EQ(sub.node.poll(), Status::Ok);
+	};
+	drain(sub.node);
 	EXPECT_EQ(sub.cap.items.size(), topics.size());
-	ASSERT_EQ(pub.node.poll(), Status::Ok); // drain sub's solicitations
+	drain(pub.node); // drain sub's solicitations
 
 	// One batched frame, all left and removed.
 	ASSERT_EQ(sub.node.unsubscribe_multiple(topic_span), Status::Ok);
@@ -562,7 +559,7 @@ TEST_F(NodePubSub, SubscribeAndUnsubscribeMultipleBatched) {
 	for (TopicId t : topics) {
 		ASSERT_EQ(publish(pub, t), Status::Ok);
 	}
-	ASSERT_EQ(sub.node.poll(), Status::Ok);
+	drain(sub.node);
 	EXPECT_EQ(sub.cap.items.size(), topics.size());
 }
 
@@ -652,7 +649,6 @@ TEST_F(NodePubSub, SubscribeMultipleEdgeCasesAndRollback) {
 	EXPECT_FALSE(full_node.state().subscriptions.contains(TopicId(2999u)));
 }
 
-
 TEST_F(NodePubSub, PublishItemOverloadDelivers) {
 	SimPeer& pub = spawn(1u);
 	SimPeer& sub = spawn(2u);
@@ -741,7 +737,9 @@ TEST_F(NodePubSub, PublishMultipleEdgeCases) {
 }
 
 TEST_F(NodePubSub, PublishMultipleHonoursAlwaysUnicast) {
-#if LICOM_ENABLE_SUBSCRIBER_TRACKING
+#if !LICOM_ENABLE_SUBSCRIBER_TRACKING
+	GTEST_SKIP() << "needs: LICOM_ENABLE_SUBSCRIBER_TRACKING";
+#else
 	NodeConfig cfg = make_quiet_cfg(NodeId(1u));
 	cfg.always_unicast_publish = true;
 	SimPeer& pub = spawn(cfg);
@@ -761,8 +759,6 @@ TEST_F(NodePubSub, PublishMultipleHonoursAlwaysUnicast) {
 
 	EXPECT_EQ(sub.tr.pending_rx(), 2u); // unbatched
 	EXPECT_EQ(other.tr.pending_rx(), 0u);
-#else
-	GTEST_SKIP() << "LICOM_ENABLE_SUBSCRIBER_TRACKING is disabled";
 #endif // LICOM_ENABLE_SUBSCRIBER_TRACKING
 }
 
@@ -772,9 +768,8 @@ TEST_F(NodePubSub, TopicTableRoutesWithFallback) {
 	int hits = 0;
 	const std::array<licom::state::TopicEntry, 1u> table{
 		{ { TopicId(101u),
-		    [](TopicId, NodeId, helpers::Span<const std::uint8_t>, const state::SectionModifiers& modifiers, void* ctx) {
-				++*static_cast<int*>(ctx);
-			},
+		    [](TopicId, NodeId, helpers::Span<const std::uint8_t>,
+		       const state::SectionModifiers& modifiers, void* ctx) { ++*static_cast<int*>(ctx); },
 		    &hits } }
 	};
 	sub.node.set_topic_handlers({ table.data(), table.size() });
@@ -805,4 +800,107 @@ TEST_F(NodePubSub, LeaveAndReinitDropTopicGroups) {
 	ASSERT_EQ(sub.node.subscribe(topic), Status::Ok);
 	ASSERT_EQ(sub.node.leave(), Status::Ok);
 	expect_dropped();
+}
+
+TEST_F(NodePubSub, SingleSubPubUnsubWithAuxData) {
+	SimPeer& pub = spawn(1u);
+	SimPeer& sub = spawn(2u);
+	const TopicId topic(77u);
+	const std::array<std::uint8_t, 3u> aux{ 0xAAu, 0xBBu, 0xCCu };
+	const helpers::Span<const std::uint8_t> aux_span(aux.data(), aux.size());
+
+	ControlOptions ctrl_opts{};
+	ctrl_opts.aux_data = aux_span;
+	PublishOptions pub_opts{};
+	pub_opts.aux_data = aux_span;
+
+	// Helper to assert a frame contains [AuxData(aux), expected_type].
+	const auto expect_aux_before = [&](SimPeer& peer, SectionType expected_type) {
+		const auto sections = next_frame(peer);
+		ASSERT_EQ(sections.size(), 2u);
+		ASSERT_EQ(sections[0].type, SectionType::Extension);
+		EXPECT_EQ(sections[0].data.extension.vend, VendorExtensionSet(0u));
+		EXPECT_EQ(sections[0].data.extension.etype, ExtensionType::aux_data());
+		ASSERT_EQ(sections[0].data.extension.payload.size(), aux.size());
+		EXPECT_TRUE(std::equal(sections[0].data.extension.payload.begin(),
+		                       sections[0].data.extension.payload.end(), aux.begin()));
+		EXPECT_EQ(sections[1].type, expected_type);
+	};
+
+	// SUBSCRIBE with aux_data
+	ASSERT_EQ(sub.node.subscribe(topic, ctrl_opts), Status::Ok);
+	expect_aux_before(pub, SectionType::Subscribe);
+
+	// Capture aux_data via topic handler on PUBLISH
+	std::vector<std::uint8_t> got_aux;
+	const std::array<licom::state::TopicEntry, 1u> table{
+		{ { topic,
+		    [](TopicId, NodeId, helpers::Span<const std::uint8_t>,
+		       const state::SectionModifiers& modifiers, void* ctx) {
+				if (const auto* s = modifiers.get_modifier(ExtensionType::aux_data());
+		            s != nullptr) {
+					static_cast<std::vector<std::uint8_t>*>(ctx)->assign(s->begin(), s->end());
+				}
+			},
+		    &got_aux } }
+	};
+	sub.node.set_topic_handlers({ table.data(), table.size() });
+
+	ASSERT_EQ(pub.node.publish(topic, helpers::Span<const std::uint8_t>(data.data(), data.size()),
+	                           pub_opts),
+	          Status::Ok);
+	ASSERT_EQ(sub.node.poll(), Status::Ok);
+	ASSERT_EQ(got_aux.size(), aux.size());
+	EXPECT_TRUE(std::equal(got_aux.begin(), got_aux.end(), aux.begin()));
+
+	// UNSUBSCRIBE with aux_data
+	pub.tr.clear_rx();
+	ASSERT_EQ(sub.node.unsubscribe(topic, ctrl_opts), Status::Ok);
+	expect_aux_before(pub, SectionType::Subscribe);
+}
+
+TEST_F(NodePubSub, MultipleSubPubUnsubWithAuxData) {
+	SimPeer& pub = spawn(1u);
+	SimPeer& sub = spawn(2u);
+	const std::array<TopicId, 2u> topics{ TopicId(81u), TopicId(82u) };
+	const helpers::Span<const TopicId> topic_span(topics.data(), topics.size());
+	const std::array<std::uint8_t, 2u> aux{ 0x12u, 0x34u };
+	const helpers::Span<const std::uint8_t> aux_span(aux.data(), aux.size());
+
+	ControlOptions ctrl_opts{};
+	ctrl_opts.aux_data = aux_span;
+	PublishOptions pub_opts{};
+	pub_opts.aux_data = aux_span;
+
+	// Helper to assert a batched frame alternates [AuxData, expected_type] N times.
+	const auto expect_batched_aux = [&](SimPeer& peer, SectionType expected_type,
+	                                    std::size_t count) {
+		const auto sections = next_frame(peer);
+		ASSERT_EQ(sections.size(), count * 2u);
+		for (std::size_t i = 0u; i < count; ++i) {
+			const auto& ext_sec = sections[i * 2u];
+			ASSERT_EQ(ext_sec.type, SectionType::Extension);
+			EXPECT_EQ(ext_sec.data.extension.etype, ExtensionType::aux_data());
+			ASSERT_EQ(ext_sec.data.extension.payload.size(), aux.size());
+			EXPECT_TRUE(std::equal(ext_sec.data.extension.payload.begin(),
+			                       ext_sec.data.extension.payload.end(), aux.begin()));
+			EXPECT_EQ(sections[i * 2u + 1u].type, expected_type);
+		}
+	};
+
+	// subscribe_multiple with aux_data
+	ASSERT_EQ(sub.node.subscribe_multiple(topic_span, ctrl_opts), Status::Ok);
+	expect_batched_aux(pub, SectionType::Subscribe, topics.size());
+
+	// publish_multiple with aux_data
+	sub.tr.clear_rx();
+	const std::array<PublishItem, 2u> items{ make_item(81u, data.data(), 2u),
+		                                     make_item(82u, data.data(), 2u) };
+	ASSERT_EQ(pub.node.publish_multiple(as_items(items), pub_opts), Status::Ok);
+	expect_batched_aux(sub, SectionType::Publish, items.size());
+
+	// unsubscribe_multiple with aux_data
+	pub.tr.clear_rx();
+	ASSERT_EQ(sub.node.unsubscribe_multiple(topic_span, ctrl_opts), Status::Ok);
+	expect_batched_aux(pub, SectionType::Subscribe, topics.size());
 }

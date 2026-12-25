@@ -109,7 +109,7 @@ TEST(Message, ComplexMultiSectionRoundTrip) {
 
 	TimingSection timing{};
 	timing.time_in_seconds = false;
-	timing.ttype = TimingType::Timestamp;
+	timing.ttype = TimingType::timestamp();
 	timing.time = 123456u;
 
 	const std::uint8_t payload[] = { 0xDEu, 0xADu, 0xBEu, 0xEFu };

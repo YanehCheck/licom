@@ -1,0 +1,120 @@
+#include "licom/security/key_store.hpp"
+
+#include <cstring>
+
+namespace licom::security {
+
+	Status StaticKeyStore::add_key(std::uint8_t key_id, helpers::Span<const std::uint8_t> key,
+	                               const interfaces::KeyMetadata& meta) {
+		if (key.empty() || key.size() > kMaxKeyBytes) {
+			return Status::BadValue;
+		}
+
+		Entry* free_slot = nullptr;
+		for (auto& entry : entries_) {
+			if (entry.occupied) {
+				if (entry.key_id == key_id) {
+					return Status::AlreadyExists;
+				}
+			}
+			else if (free_slot == nullptr) {
+				free_slot = &entry;
+			}
+		}
+
+		if (free_slot == nullptr) {
+			return Status::NoResources;
+		}
+
+		free_slot->occupied = true;
+		free_slot->key_id = key_id;
+		free_slot->key_len = static_cast<std::uint8_t>(key.size());
+		free_slot->key.fill(0u);
+		std::memcpy(free_slot->key.data(), key.data(), key.size());
+		free_slot->meta = meta;
+		return Status::Ok;
+	}
+
+	Status StaticKeyStore::remove_key(std::uint8_t key_id) {
+		for (auto& entry : entries_) {
+			if (entry.occupied && entry.key_id == key_id) {
+				entry.key.fill(0u);
+				entry.key_len = 0u;
+				entry.key_id = 0u;
+				entry.meta = {};
+				entry.occupied = false;
+				return Status::Ok;
+			}
+		}
+		return Status::NotFound;
+	}
+
+	void StaticKeyStore::clear() {
+		for (auto& entry : entries_) {
+			entry.key.fill(0u);
+			entry.key_len = 0u;
+			entry.key_id = 0u;
+			entry.meta = {};
+			entry.occupied = false;
+		}
+	}
+
+	std::size_t StaticKeyStore::count() const {
+		std::size_t n = 0u;
+		for (const auto& entry : entries_) {
+			if (entry.occupied) {
+				++n;
+			}
+		}
+		return n;
+	}
+
+	Status StaticKeyStore::find_key(std::uint8_t key_id, helpers::Span<std::uint8_t> key_out,
+	                                std::size_t& out_len,
+	                                interfaces::KeyMetadata* out_meta) const {
+		for (const auto& entry : entries_) {
+			if (!entry.occupied || entry.key_id != key_id) {
+				continue;
+			}
+			const std::size_t len = entry.key_len;
+			if (key_out.size() < len) {
+				return Status::BufferFull;
+			}
+			std::memcpy(key_out.data(), entry.key.data(), len);
+			out_len = len;
+			if (out_meta != nullptr) {
+				*out_meta = entry.meta;
+			}
+			return Status::Ok;
+		}
+		return Status::NotFound;
+	}
+
+	Status StaticKeyStore::select_tx_key(types::NodeId dest, types::SecuritySuite suite,
+	                                     std::uint8_t& out_key_id) const {
+		bool found_shared = false;
+		std::uint8_t shared_id = 0u;
+
+		for (const auto& entry : entries_) {
+			if (!entry.occupied || !entry.meta.allows(dest, suite, true)) {
+				continue;
+			}
+			if (dest.is_unicast() && entry.meta.peer_id == dest) {
+				out_key_id = entry.key_id;
+				return Status::Ok;
+			}
+			if (!found_shared) {
+				found_shared = true;
+				shared_id = entry.key_id;
+			}
+		}
+
+		if (found_shared) {
+			out_key_id = shared_id;
+			return Status::Ok;
+		}
+		return Status::NotFound;
+	}
+
+} // namespace licom::security
+

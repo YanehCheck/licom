@@ -9,6 +9,7 @@
 #include "licom/types/base.hpp"
 #include "licom/wire/message.hpp"
 #include "licom/wire/sections.hpp"
+#include "node_test_helpers.hpp"
 #include "sim/sim_clock.hpp"
 #include "sim/sim_network.hpp"
 #include "sim/sim_random.hpp"
@@ -17,15 +18,28 @@
 namespace {
 	using namespace licom;
 	using namespace licom::sim;
+	using namespace licom::test;
 	using namespace licom::types;
 	using namespace licom::wire;
+
+	class NodeLifecycle : public ::testing::Test {
+	protected:
+		SimClock clk;
+		SimRandom rng{ 99u };
+		SimNetwork net{ &clk, &rng };
+
+		std::array<std::uint8_t, LICOM_MAX_MESSAGE> rx_buf{};
+		std::size_t rx_len = 0u;
+
+		std::vector<ParsedSection> next_frame(SimTransport& tr) {
+			return licom::test::next_frame(tr, rx_buf, rx_len);
+		}
+	};
+
 } // namespace
 
-TEST(NodeLifecycle, InitLoadsAndIncrementsEpochWithWrap) {
-	SimClock clk;
-	SimRandom rng(99u);
+TEST_F(NodeLifecycle, InitLoadsAndIncrementsEpochWithWrap) {
 	SimStorage storage;
-	SimNetwork net(&clk, &rng);
 	auto& tr = net.add_node(SimNetwork::make_addr(1u));
 
 	// First boot stores random epoch.
@@ -48,10 +62,8 @@ TEST(NodeLifecycle, InitLoadsAndIncrementsEpochWithWrap) {
 	}
 }
 
-TEST(NodeLifecycle, AdvertiseExpiryAndDepartureWithWrap) {
-	SimClock clk(0xFFFFFF00u);
-	SimRandom rng(7u);
-	SimNetwork net(&clk, &rng);
+TEST_F(NodeLifecycle, AdvertiseExpiryAndDepartureWithWrap) {
+	clk.set_ms(0xFFFFFF00u);
 
 	SimStorage st_a;
 	SimStorage st_b;
@@ -90,11 +102,7 @@ TEST(NodeLifecycle, AdvertiseExpiryAndDepartureWithWrap) {
 	EXPECT_EQ(b.state().peers.find(NodeId(1u)), nullptr);
 }
 
-TEST(NodeLifecycle, SolicitLeaveRejoinAndMaxRx) {
-	SimClock clk;
-	SimRandom rng(204u);
-	SimNetwork net(&clk, &rng);
-
+TEST_F(NodeLifecycle, SolicitLeaveRejoinAndMaxRx) {
 	SimStorage st_a;
 	SimStorage st_b;
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
@@ -110,16 +118,9 @@ TEST(NodeLifecycle, SolicitLeaveRejoinAndMaxRx) {
 		},
 		&events_b);
 
-	NodeConfig cfg_a{};
-	cfg_a.node_id = NodeId(1u);
+	NodeConfig cfg_a = make_quiet_cfg(NodeId(1u));
 	cfg_a.capabilities.max_rx = 128u;
-	cfg_a.startup_adv_count = 0u;
-	cfg_a.solicit_on_startup = false;
-
-	NodeConfig cfg_b{};
-	cfg_b.node_id = NodeId(2u);
-	cfg_b.startup_adv_count = 0u;
-	cfg_b.solicit_on_startup = false;
+	NodeConfig cfg_b = make_quiet_cfg(NodeId(2u));
 
 	ASSERT_EQ(a.init(cfg_a), Status::Ok);
 	ASSERT_EQ(b.init(cfg_b), Status::Ok);
@@ -137,10 +138,8 @@ TEST(NodeLifecycle, SolicitLeaveRejoinAndMaxRx) {
 
 	// Over max_rx fails.
 	std::array<std::uint8_t, 200u> big_frame{};
-	EXPECT_EQ(b.send_reliable_unicast(
-				  NodeId(1u), peer_a->addr, SequenceNumber(1u),
-				  helpers::Span<const std::uint8_t>(big_frame.data(), big_frame.size()),
-				  Priority::default_value()),
+	EXPECT_EQ(b.send_reliable_unicast(NodeId(1u), peer_a->addr, SequenceNumber(1u),
+	                                  as_bytes(big_frame), Priority::default_value()),
 	          Status::TooLarge);
 
 	// Leave sends ttl=0; rejoin bumps epoch.
@@ -157,22 +156,15 @@ TEST(NodeLifecycle, SolicitLeaveRejoinAndMaxRx) {
 	          RestartEpoch(static_cast<std::uint8_t>(epoch_before.raw() + 1u)));
 }
 
-TEST(NodeLifecycle, PeriodicAdvertiseRefreshBeforeTtl) {
-	SimClock clk;
-	SimRandom rng(209u);
-	SimNetwork net(&clk, &rng);
-
+TEST_F(NodeLifecycle, PeriodicAdvertiseRefreshBeforeTtl) {
 	SimStorage st_a;
 	SimStorage st_b;
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 
 	licom::Node a(tr_a, clk, st_a, rng);
-	NodeConfig cfg_a{};
-	cfg_a.node_id = NodeId(1u);
+	NodeConfig cfg_a = make_quiet_cfg(NodeId(1u));
 	cfg_a.advertisement_ttl_s = 9u; // TTL/3 = 3s
-	cfg_a.startup_adv_count = 0u;
-	cfg_a.solicit_on_startup = false;
 	ASSERT_EQ(a.init(cfg_a), Status::Ok);
 
 	tr_b.clear_rx();
@@ -181,26 +173,12 @@ TEST(NodeLifecycle, PeriodicAdvertiseRefreshBeforeTtl) {
 	a.tick();
 
 	ASSERT_GE(tr_b.pending_rx(), 1u);
-	std::array<std::uint8_t, 64u> rx_buf{};
-	std::size_t rx_len = 0u;
-	state::LinkAddress rx_src{};
-	ASSERT_EQ(
-		tr_b.receive(helpers::Span<std::uint8_t>(rx_buf.data(), rx_buf.size()), rx_len, rx_src),
-		Status::Ok);
-	MessageView view{};
-	ASSERT_EQ(MessageView::parse(helpers::Span<const std::uint8_t>(rx_buf.data(), rx_len), view),
-	          Status::Ok);
-	SectionIterator it(view.sections);
-	ParsedSection sec{};
-	ASSERT_EQ(it.next(sec), Status::Ok);
-	EXPECT_NE(sec.as_advertisement(), nullptr);
+	const auto sections = next_frame(tr_b);
+	ASSERT_FALSE(sections.empty());
+	EXPECT_NE(sections[0].as_advertisement(), nullptr);
 }
 
-TEST(NodeLifecycle, ThreeNodeStartupAdvertisesPopulatePeers) {
-	SimClock clk;
-	SimRandom rng(301u);
-	SimNetwork net(&clk, &rng);
-
+TEST_F(NodeLifecycle, ThreeNodeStartupAdvertisesPopulatePeers) {
 	SimStorage st_a, st_b, st_c;
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
@@ -257,7 +235,7 @@ TEST(NodeLifecycle, ThreeNodeStartupAdvertisesPopulatePeers) {
 	EXPECT_EQ(c.state().peers.find(NodeId(2u))->addr, tr_b.address());
 }
 
-TEST(NodeLifecycle, EvictsObserverPeersFirstWhenFull) {
+TEST_F(NodeLifecycle, EvictsObserverPeersFirstWhenFull) {
 	state::PeerTable table;
 	const state::LinkAddress addr = SimNetwork::make_addr(1u);
 

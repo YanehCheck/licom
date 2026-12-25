@@ -12,5 +12,9 @@ set(LICOM_CORE_SIMPLEARGS_SOURCES
   ${LICOM_CORE_DIR}/src/simpleargs/reader.cpp
   ${LICOM_CORE_DIR}/src/simpleargs/writer.cpp
 )
-set(LICOM_CORE_SECURITY_SOURCES   )
+set(LICOM_CORE_SECURITY_SOURCES
+  ${LICOM_CORE_DIR}/src/security/crc32.cpp
+  ${LICOM_CORE_DIR}/src/security/key_store.cpp
+  ${LICOM_CORE_DIR}/src/security/nonce.cpp
+)
 set(LICOM_CORE_TIMING_SOURCES   )

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -22,105 +23,105 @@ namespace {
 	using namespace licom::test;
 	using namespace licom::types;
 	using namespace licom::wire;
-} // namespace
 
-TEST(NodeRxPipeline, DupSuppressionEpochRestartAndStaleDrop) {
-	SimClock clk;
-	SimRandom rng(55u);
-	SimNetwork net(&clk, &rng);
+	class NodeRxPipeline : public ::testing::Test {
+	protected:
+		SimClock clk;
+		SimRandom rng{ 55u };
+		SimNetwork net{ &clk, &rng };
 
-	SimStorage st_a;
-	SimStorage st_b;
-	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
-	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
+		SimStorage st_a;
+		SimStorage st_b;
+		SimTransport& tr_a = net.add_node(SimNetwork::make_addr(1u));
+		SimTransport& tr_b = net.add_node(SimNetwork::make_addr(2u));
 
-	licom::Node a(tr_a, clk, st_a, rng);
-	licom::Node b(tr_b, clk, st_b, rng);
-	ASSERT_EQ(a.init(NodeId(1u)), Status::Ok);
-	ASSERT_EQ(b.init(NodeId(2u)), Status::Ok);
+		licom::Node a{ tr_a, clk, st_a, rng };
+		licom::Node b{ tr_b, clk, st_b, rng };
+		PubCapture cap;
 
-	PubCapture cap;
-	b.set_publish_handler(&PubCapture::on_publish, &cap);
-	ASSERT_EQ(b.subscribe(TopicId(1u)), Status::Ok);
+		std::array<std::uint8_t, LICOM_MAX_MESSAGE> rx_buf{};
+		std::size_t rx_len = 0u;
 
-	auto send_pub_raw = [&](std::uint16_t seq, std::uint8_t epoch, bool has_sec = false) {
-		std::array<std::uint8_t, 64u> buf{};
-		MessageBuilder mb(helpers::Span<std::uint8_t>(buf.data(), buf.size()));
-		CommonHeader hdr{};
-		hdr.destination = NodeId::broadcast();
-		hdr.sender = NodeId(1u);
-		hdr.sequence = SequenceNumber(seq);
-		hdr.epoch = RestartEpoch(epoch);
-		ASSERT_EQ(mb.write_header(hdr), Status::Ok);
-		if (has_sec) {
-			SecuritySection sec{};
-			sec.suite = SecuritySuite::crc32_integrity();
-			sec.key_id = 1u;
-			sec.crypto_seq = CryptoSequence(1u);
-			ASSERT_EQ(mb.write_section(sec), Status::Ok);
+		void init_pair(TopicId topic = TopicId(1u)) {
+			ASSERT_EQ(a.init(NodeId(1u)), Status::Ok);
+			ASSERT_EQ(b.init(NodeId(2u)), Status::Ok);
+			b.set_publish_handler(&PubCapture::on_publish, &cap);
+			ASSERT_EQ(b.subscribe(topic), Status::Ok);
 		}
-		PublishSection pub{};
-		pub.topic_id = TopicId(1u);
-		const std::array<std::uint8_t, 1u> pl{ 0x01u };
-		pub.payload = helpers::Span<const std::uint8_t>(pl.data(), pl.size());
-		ASSERT_EQ(mb.write_section(pub), Status::Ok);
-		ASSERT_EQ(tr_a.send_broadcast(mb.written(), Priority::default_value()), Status::Ok);
+
+		void seed_peer(NodeId id, RestartEpoch epoch = RestartEpoch(1u), Capabilities caps = {}) {
+			ASSERT_NE(b.state().peers.upsert(id, tr_a.address(), epoch, caps, 5000u, clk.now_ms(),
+			                                 false),
+			          nullptr);
+		}
+
+		void send_pub_raw(NodeId sender, std::uint16_t seq, std::uint8_t epoch,
+		                  TopicId topic = TopicId(1u), bool has_sec = false) {
+			std::array<std::uint8_t, 64u> buf{};
+			MessageBuilder mb(helpers::Span<std::uint8_t>(buf.data(), buf.size()));
+			CommonHeader hdr{};
+			hdr.destination = NodeId::broadcast();
+			hdr.sender = sender;
+			hdr.sequence = SequenceNumber(seq);
+			hdr.epoch = RestartEpoch(epoch);
+			ASSERT_EQ(mb.write_header(hdr), Status::Ok);
+			if (has_sec) {
+				SecuritySection sec{};
+				sec.suite = SecuritySuite::crc32_integrity();
+				sec.key_id = 1u;
+				sec.crypto_seq = CryptoSequence(1u);
+				ASSERT_EQ(mb.write_section(sec), Status::Ok);
+			}
+			PublishSection pub{};
+			pub.topic_id = topic;
+			const std::array<std::uint8_t, 1u> pl{ 0x01u };
+			pub.payload = as_bytes(pl);
+			ASSERT_EQ(mb.write_section(pub), Status::Ok);
+			ASSERT_EQ(tr_a.send_broadcast(mb.written(), Priority::default_value()), Status::Ok);
+		}
+
+		std::vector<ParsedSection> next_frame(SimTransport& tr) {
+			return licom::test::next_frame(tr, rx_buf, rx_len);
+		}
 	};
 
-	// Seed peer A in B's peer table.
-	ASSERT_NE(b.state().peers.upsert(NodeId(1u), tr_a.address(), RestartEpoch(10u), Capabilities{},
-	                                 5000u, clk.now_ms(), false),
-	          nullptr);
+} // namespace
+
+TEST_F(NodeRxPipeline, DupSuppressionEpochRestartAndStaleDrop) {
+	ASSERT_NO_FATAL_FAILURE(init_pair(TopicId(1u)));
+	ASSERT_NO_FATAL_FAILURE(seed_peer(NodeId(1u), RestartEpoch(10u)));
 
 	// Dup 5 dropped; OOO 4 accepted.
-	send_pub_raw(5u, 10u);
-	send_pub_raw(5u, 10u);
-	send_pub_raw(4u, 10u);
+	send_pub_raw(NodeId(1u), 5u, 10u);
+	send_pub_raw(NodeId(1u), 5u, 10u);
+	send_pub_raw(NodeId(1u), 4u, 10u);
 	ASSERT_EQ(b.poll(), Status::Ok);
 	EXPECT_EQ(cap.items.size(), 2u);
 
 	// Stale epoch dropped.
-	send_pub_raw(1u, 9u);
+	send_pub_raw(NodeId(1u), 1u, 9u);
 	ASSERT_EQ(b.poll(), Status::Ok);
 	EXPECT_EQ(cap.items.size(), 2u);
 
 	// New epoch resets dup_window.
-	send_pub_raw(5u, 11u);
+	send_pub_raw(NodeId(1u), 5u, 11u);
 	ASSERT_EQ(b.poll(), Status::Ok);
 	EXPECT_EQ(cap.items.size(), 3u);
 
 	// Secured msg ignored, dup_window untouched.
-	send_pub_raw(6u, 11u, true);
+	send_pub_raw(NodeId(1u), 6u, 11u, TopicId(1u), true);
 	ASSERT_EQ(b.poll(), Status::Ok);
 	EXPECT_EQ(cap.items.size(), 3u);
 
 	// Plaintext seq 6 still accepted.
-	send_pub_raw(6u, 11u, false);
+	send_pub_raw(NodeId(1u), 6u, 11u, TopicId(1u), false);
 	ASSERT_EQ(b.poll(), Status::Ok);
 	EXPECT_EQ(cap.items.size(), 4u);
 }
 
-TEST(NodeRxPipeline, DestinationFilterAndReliableReAck) {
-	SimClock clk;
-	SimRandom rng(77u);
-	SimNetwork net(&clk, &rng);
-
-	SimStorage st_a;
-	SimStorage st_b;
-	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
-	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
-
-	licom::Node a(tr_a, clk, st_a, rng);
-	licom::Node b(tr_b, clk, st_b, rng);
-	ASSERT_EQ(a.init(NodeId(1u)), Status::Ok);
-	ASSERT_EQ(b.init(NodeId(2u)), Status::Ok);
-
-	PubCapture cap;
-	b.set_publish_handler(&PubCapture::on_publish, &cap);
-	ASSERT_EQ(b.subscribe(TopicId(5u)), Status::Ok);
-	ASSERT_NE(b.state().peers.upsert(NodeId(1u), tr_a.address(), RestartEpoch(1u), Capabilities{},
-	                                 5000u, clk.now_ms(), false),
-	          nullptr);
+TEST_F(NodeRxPipeline, DestinationFilterAndReliableReAck) {
+	ASSERT_NO_FATAL_FAILURE(init_pair(TopicId(5u)));
+	ASSERT_NO_FATAL_FAILURE(seed_peer(NodeId(1u), RestartEpoch(1u)));
 	tr_a.clear_rx();
 
 	auto send_unicast_pub = [&](NodeId dest, std::uint16_t seq, bool ack_req) {
@@ -137,7 +138,7 @@ TEST(NodeRxPipeline, DestinationFilterAndReliableReAck) {
 		PublishSection pub{};
 		pub.topic_id = TopicId(5u);
 		const std::array<std::uint8_t, 1u> pl{ 0x42u };
-		pub.payload = helpers::Span<const std::uint8_t>(pl.data(), pl.size());
+		pub.payload = as_bytes(pl);
 		ASSERT_EQ(mb.write_section(pub), Status::Ok);
 		ASSERT_EQ(tr_a.send_unicast(tr_b.address(), mb.written(), Priority::default_value()),
 		          Status::Ok);
@@ -155,8 +156,6 @@ TEST(NodeRxPipeline, DestinationFilterAndReliableReAck) {
 	EXPECT_EQ(cap.items.size(), 1u);
 	ASSERT_EQ(tr_a.pending_rx(), 1u);
 
-	std::array<std::uint8_t, 64u> rx_buf{};
-	std::size_t rx_len = 0u;
 	state::LinkAddress rx_src{};
 	ASSERT_EQ(
 		tr_a.receive(helpers::Span<std::uint8_t>(rx_buf.data(), rx_buf.size()), rx_len, rx_src),
@@ -181,27 +180,9 @@ TEST(NodeRxPipeline, DestinationFilterAndReliableReAck) {
 	EXPECT_EQ(tr_a.pending_rx(), 1u);
 }
 
-TEST(NodeRxPipeline, BadSectionDropsAndNacksOnlyUnicast) {
-	SimClock clk;
-	SimRandom rng(88u);
-	SimNetwork net(&clk, &rng);
-
-	SimStorage st_a;
-	SimStorage st_b;
-	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
-	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
-
-	licom::Node a(tr_a, clk, st_a, rng);
-	licom::Node b(tr_b, clk, st_b, rng);
-	ASSERT_EQ(a.init(NodeId(1u)), Status::Ok);
-	ASSERT_EQ(b.init(NodeId(2u)), Status::Ok);
-
-	PubCapture cap;
-	b.set_publish_handler(&PubCapture::on_publish, &cap);
-	ASSERT_EQ(b.subscribe(TopicId(5u)), Status::Ok);
-	ASSERT_NE(b.state().peers.upsert(NodeId(1u), tr_a.address(), RestartEpoch(1u), Capabilities{},
-	                                 5000u, clk.now_ms(), false),
-	          nullptr);
+TEST_F(NodeRxPipeline, BadSectionDropsAndNacksOnlyUnicast) {
+	ASSERT_NO_FATAL_FAILURE(init_pair(TopicId(5u)));
+	ASSERT_NO_FATAL_FAILURE(seed_peer(NodeId(1u), RestartEpoch(1u)));
 	tr_a.clear_rx();
 
 	auto make_bad_msg = [&](NodeId dest, std::uint16_t seq, std::vector<std::uint8_t>& out) {
@@ -217,7 +198,7 @@ TEST(NodeRxPipeline, BadSectionDropsAndNacksOnlyUnicast) {
 		PublishSection pub{};
 		pub.topic_id = TopicId(5u);
 		const std::array<std::uint8_t, 1u> pl{ 0x99u };
-		pub.payload = helpers::Span<const std::uint8_t>(pl.data(), pl.size());
+		pub.payload = as_bytes(pl);
 		ASSERT_EQ(mb.write_section(pub), Status::Ok);
 
 		out.assign(mb.written().data(), mb.written().data() + mb.written().size());
@@ -248,45 +229,24 @@ TEST(NodeRxPipeline, BadSectionDropsAndNacksOnlyUnicast) {
 	EXPECT_TRUE(cap.items.empty());
 	ASSERT_EQ(tr_a.pending_rx(), 1u);
 
-	std::array<std::uint8_t, 64u> rx_buf{};
-	std::size_t rx_len = 0u;
-	state::LinkAddress rx_src{};
-	ASSERT_EQ(
-		tr_a.receive(helpers::Span<std::uint8_t>(rx_buf.data(), rx_buf.size()), rx_len, rx_src),
-		Status::Ok);
-	MessageView nack_view{};
-	ASSERT_EQ(
-		MessageView::parse(helpers::Span<const std::uint8_t>(rx_buf.data(), rx_len), nack_view),
-		Status::Ok);
-	SectionIterator it(nack_view.sections);
-	ParsedSection sec{};
-	ASSERT_EQ(it.next(sec), Status::Ok);
-	ASSERT_NE(sec.as_ack(), nullptr);
-	EXPECT_TRUE(sec.as_ack()->nack);
-	EXPECT_EQ(sec.as_ack()->reason, NackReason::bad_section());
-	EXPECT_EQ(sec.as_ack()->seq, SequenceNumber(21u));
+	const auto sections = next_frame(tr_a);
+	ASSERT_FALSE(sections.empty());
+	const auto* ack = sections[0].as_ack();
+	ASSERT_NE(ack, nullptr);
+	EXPECT_TRUE(ack->nack);
+	EXPECT_EQ(ack->reason, NackReason::bad_section());
+	EXPECT_EQ(ack->seq, SequenceNumber(21u));
 }
 
-TEST(NodeRxPipeline, MalformedEnvelopeAndLoopbackIgnored) {
-	SimClock clk;
-	SimRandom rng(101u);
-	SimNetwork net(&clk, &rng);
-
-	SimStorage st_a;
-	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
-	licom::Node a(tr_a, clk, st_a, rng);
+TEST_F(NodeRxPipeline, MalformedEnvelopeAndLoopbackIgnored) {
 	ASSERT_EQ(a.init(NodeId(1u)), Status::Ok);
-
-	PubCapture cap;
 	a.set_publish_handler(&PubCapture::on_publish, &cap);
 	ASSERT_EQ(a.subscribe(TopicId(3u)), Status::Ok);
 	tr_a.clear_rx();
 
 	// Malformed envelope dropped.
 	const std::array<std::uint8_t, 2u> garbage{ 0xFFu, 0x01u };
-	ASSERT_EQ(tr_a.send_unicast(tr_a.address(),
-	                            helpers::Span<const std::uint8_t>(garbage.data(), garbage.size()),
-	                            Priority::default_value()),
+	ASSERT_EQ(tr_a.send_unicast(tr_a.address(), as_bytes(garbage), Priority::default_value()),
 	          Status::Ok);
 	ASSERT_EQ(a.poll(), Status::Ok);
 	EXPECT_TRUE(cap.items.empty());
@@ -294,52 +254,16 @@ TEST(NodeRxPipeline, MalformedEnvelopeAndLoopbackIgnored) {
 
 	// Loopback ignored.
 	const std::array<std::uint8_t, 1u> pl{ 0xABu };
-	ASSERT_EQ(a.publish(TopicId(3u), helpers::Span<const std::uint8_t>(pl.data(), pl.size())),
-	          Status::Ok);
+	ASSERT_EQ(a.publish(TopicId(3u), as_bytes(pl)), Status::Ok);
 	ASSERT_EQ(a.poll(), Status::Ok);
 	EXPECT_TRUE(cap.items.empty());
 }
 
-TEST(NodeRxPipeline, EpochDeltasAndVolatileOnlyPeer) {
-	SimClock clk;
-	SimRandom rng(102u);
-	SimNetwork net(&clk, &rng);
-
-	SimStorage st_a;
-	SimStorage st_b;
-	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
-	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
-
-	licom::Node a(tr_a, clk, st_a, rng);
-	licom::Node b(tr_b, clk, st_b, rng);
-	ASSERT_EQ(a.init(NodeId(1u)), Status::Ok);
-	ASSERT_EQ(b.init(NodeId(2u)), Status::Ok);
-
-	PubCapture cap;
-	b.set_publish_handler(&PubCapture::on_publish, &cap);
-	ASSERT_EQ(b.subscribe(TopicId(1u)), Status::Ok);
-
-	auto send_pub_raw = [&](NodeId sender, std::uint16_t seq, std::uint8_t epoch) {
-		std::array<std::uint8_t, 64u> buf{};
-		MessageBuilder mb(helpers::Span<std::uint8_t>(buf.data(), buf.size()));
-		CommonHeader hdr{};
-		hdr.destination = NodeId::broadcast();
-		hdr.sender = sender;
-		hdr.sequence = SequenceNumber(seq);
-		hdr.epoch = RestartEpoch(epoch);
-		ASSERT_EQ(mb.write_header(hdr), Status::Ok);
-		PublishSection pub{};
-		pub.topic_id = TopicId(1u);
-		const std::array<std::uint8_t, 1u> pl{ 0x01u };
-		pub.payload = helpers::Span<const std::uint8_t>(pl.data(), pl.size());
-		ASSERT_EQ(mb.write_section(pub), Status::Ok);
-		ASSERT_EQ(tr_a.send_broadcast(mb.written(), Priority::default_value()), Status::Ok);
-	};
+TEST_F(NodeRxPipeline, EpochDeltasAndVolatileOnlyPeer) {
+	ASSERT_NO_FATAL_FAILURE(init_pair(TopicId(1u)));
 
 	// Non-volatile peer at epoch 10.
-	ASSERT_NE(b.state().peers.upsert(NodeId(1u), tr_a.address(), RestartEpoch(10u), Capabilities{},
-	                                 5000u, clk.now_ms(), false),
-	          nullptr);
+	ASSERT_NO_FATAL_FAILURE(seed_peer(NodeId(1u), RestartEpoch(10u)));
 
 	send_pub_raw(NodeId(1u), 5u, 10u);
 	ASSERT_EQ(b.poll(), Status::Ok);
@@ -358,9 +282,7 @@ TEST(NodeRxPipeline, EpochDeltasAndVolatileOnlyPeer) {
 	// volatile_only: any delta is a restart.
 	Capabilities vol_caps{};
 	vol_caps.volatile_only = true;
-	ASSERT_NE(b.state().peers.upsert(NodeId(3u), tr_a.address(), RestartEpoch(10u), vol_caps, 5000u,
-	                                 clk.now_ms(), false),
-	          nullptr);
+	ASSERT_NO_FATAL_FAILURE(seed_peer(NodeId(3u), RestartEpoch(10u), vol_caps));
 
 	send_pub_raw(NodeId(3u), 7u, 10u);
 	ASSERT_EQ(b.poll(), Status::Ok);
@@ -372,78 +294,26 @@ TEST(NodeRxPipeline, EpochDeltasAndVolatileOnlyPeer) {
 	EXPECT_EQ(cap.items.size(), 4u);
 }
 
-TEST(NodeRxPipeline, DupWindowSequenceWraparound) {
-	SimClock clk;
-	SimRandom rng(105u);
-	SimNetwork net(&clk, &rng);
-
-	SimStorage st_a;
-	SimStorage st_b;
-	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
-	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
-
-	licom::Node a(tr_a, clk, st_a, rng);
-	licom::Node b(tr_b, clk, st_b, rng);
-	ASSERT_EQ(a.init(NodeId(1u)), Status::Ok);
-	ASSERT_EQ(b.init(NodeId(2u)), Status::Ok);
-
-	PubCapture cap;
-	b.set_publish_handler(&PubCapture::on_publish, &cap);
-	ASSERT_EQ(b.subscribe(TopicId(1u)), Status::Ok);
-	ASSERT_NE(b.state().peers.upsert(NodeId(1u), tr_a.address(), RestartEpoch(1u), Capabilities{},
-	                                 5000u, clk.now_ms(), false),
-	          nullptr);
-
-	auto send_pub_raw = [&](std::uint16_t seq) {
-		std::array<std::uint8_t, 64u> buf{};
-		MessageBuilder mb(helpers::Span<std::uint8_t>(buf.data(), buf.size()));
-		CommonHeader hdr{};
-		hdr.destination = NodeId::broadcast();
-		hdr.sender = NodeId(1u);
-		hdr.sequence = SequenceNumber(seq);
-		hdr.epoch = RestartEpoch(1u);
-		ASSERT_EQ(mb.write_header(hdr), Status::Ok);
-		PublishSection pub{};
-		pub.topic_id = TopicId(1u);
-		const std::array<std::uint8_t, 1u> pl{ 0x01u };
-		pub.payload = helpers::Span<const std::uint8_t>(pl.data(), pl.size());
-		ASSERT_EQ(mb.write_section(pub), Status::Ok);
-		ASSERT_EQ(tr_a.send_broadcast(mb.written(), Priority::default_value()), Status::Ok);
-	};
+TEST_F(NodeRxPipeline, DupWindowSequenceWraparound) {
+	ASSERT_NO_FATAL_FAILURE(init_pair(TopicId(1u)));
+	ASSERT_NO_FATAL_FAILURE(seed_peer(NodeId(1u), RestartEpoch(1u)));
 
 	// Wrap 0xFFFF -> 0x0000.
-	send_pub_raw(0xFFFEu);
-	send_pub_raw(0xFFFFu);
-	send_pub_raw(0x0000u);
-	send_pub_raw(0x0001u);
+	send_pub_raw(NodeId(1u), 0xFFFEu, 1u);
+	send_pub_raw(NodeId(1u), 0xFFFFu, 1u);
+	send_pub_raw(NodeId(1u), 0x0000u, 1u);
+	send_pub_raw(NodeId(1u), 0x0001u, 1u);
 	// Dup dropped; OOO accepted.
-	send_pub_raw(0xFFFFu);
-	send_pub_raw(0xFFFDu);
+	send_pub_raw(NodeId(1u), 0xFFFFu, 1u);
+	send_pub_raw(NodeId(1u), 0xFFFDu, 1u);
 
-	ASSERT_EQ(b.poll(), Status::Ok);
+	drain(b);
 	EXPECT_EQ(cap.items.size(), 5u);
 }
 
-TEST(NodeRxPipeline, PeerRestartWhileInflight) {
-	SimClock clk;
-	SimRandom rng(108u);
-	SimNetwork net(&clk, &rng);
-
-	SimStorage st_a, st_b;
-	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
-	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
-
-	licom::Node a(tr_a, clk, st_a, rng);
-	licom::Node b(tr_b, clk, st_b, rng);
-	ASSERT_EQ(a.init(NodeId(1u)), Status::Ok);
-	ASSERT_EQ(b.init(NodeId(2u)), Status::Ok);
-
-	PubCapture cap;
-	b.set_publish_handler(&PubCapture::on_publish, &cap);
-	ASSERT_EQ(b.subscribe(TopicId(4u)), Status::Ok);
-	ASSERT_NE(b.state().peers.upsert(NodeId(1u), tr_a.address(), RestartEpoch(5u), Capabilities{},
-	                                 5000u, clk.now_ms(), false),
-	          nullptr);
+TEST_F(NodeRxPipeline, PeerRestartWhileInflight) {
+	ASSERT_NO_FATAL_FAILURE(init_pair(TopicId(4u)));
+	ASSERT_NO_FATAL_FAILURE(seed_peer(NodeId(1u), RestartEpoch(5u)));
 
 	// Node A puts a reliable unicast in flight to B.
 	std::array<std::uint8_t, 32u> rel_buf{};
@@ -461,20 +331,7 @@ TEST(NodeRxPipeline, PeerRestartWhileInflight) {
 	EXPECT_EQ(a.state().inflight.size(), 1u);
 
 	// Node B receives a message from A at restarted epoch 6 with same seq=1.
-	std::array<std::uint8_t, 64u> pub_buf{};
-	MessageBuilder pb(helpers::Span<std::uint8_t>(pub_buf.data(), pub_buf.size()));
-	CommonHeader phdr{};
-	phdr.destination = NodeId::broadcast();
-	phdr.sender = NodeId(1u);
-	phdr.sequence = SequenceNumber(1u);
-	phdr.epoch = RestartEpoch(6u);
-	ASSERT_EQ(pb.write_header(phdr), Status::Ok);
-	PublishSection pub{};
-	pub.topic_id = TopicId(4u);
-	const std::array<std::uint8_t, 1u> pl{ 0x77u };
-	pub.payload = helpers::Span<const std::uint8_t>(pl.data(), pl.size());
-	ASSERT_EQ(pb.write_section(pub), Status::Ok);
-	ASSERT_EQ(tr_a.send_broadcast(pb.written(), Priority::default_value()), Status::Ok);
+	send_pub_raw(NodeId(1u), 1u, 6u, TopicId(4u));
 
 	ASSERT_EQ(b.poll(), Status::Ok);
 	EXPECT_EQ(cap.items.size(), 1u);
@@ -482,43 +339,27 @@ TEST(NodeRxPipeline, PeerRestartWhileInflight) {
 	EXPECT_EQ(a.state().inflight.size(), 1u);
 }
 
-TEST(NodeRxPipeline, ReorderDupDelayExactlyOnce) {
-	SimClock clk;
-	SimRandom rng(109u);
-	SimNetwork net(&clk, &rng);
+TEST_F(NodeRxPipeline, ReorderDupDelayExactlyOnce) {
 	net.config().dup_rate = 0.5;
 	net.config().reverse_reorder = true;
 	net.config().min_delay_ms = 0u;
 	net.config().max_delay_ms = 20u;
 
-	SimStorage st_a, st_b;
-	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
-	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
+	ASSERT_NO_FATAL_FAILURE(init_pair(TopicId(9u)));
+	ASSERT_NO_FATAL_FAILURE(seed_peer(NodeId(1u), a.state().self_epoch));
 
-	licom::Node a(tr_a, clk, st_a, rng);
-	licom::Node b(tr_b, clk, st_b, rng);
-	ASSERT_EQ(a.init(NodeId(1u)), Status::Ok);
-	ASSERT_EQ(b.init(NodeId(2u)), Status::Ok);
-
-	PubCapture cap;
-	b.set_publish_handler(&PubCapture::on_publish, &cap);
-	ASSERT_EQ(b.subscribe(TopicId(9u)), Status::Ok);
-
-	ASSERT_NE(b.state().peers.upsert(NodeId(1u), tr_a.address(), a.state().self_epoch,
-	                                 Capabilities{}, 5000u, clk.now_ms(), false),
-	          nullptr);
-
-	const std::size_t count = 8u;
+	const std::size_t count = (kRxEvictOnFull && kRxQueueSlots > 0u)
+	                              ? std::min<std::size_t>(8u, kRxQueueSlots - kRxRealtimeReserved)
+	                              : 8u;
 	for (std::size_t i = 0u; i < count; ++i) {
 		const std::array<std::uint8_t, 1u> pl{ static_cast<std::uint8_t>(i) };
-		ASSERT_EQ(a.publish(TopicId(9u), helpers::Span<const std::uint8_t>(pl.data(), pl.size())),
-		          Status::Ok);
+		ASSERT_EQ(a.publish(TopicId(9u), as_bytes(pl)), Status::Ok);
 	}
 
 	// Drain after max_delay_ms.
 	clk.advance_ms(50u);
-	ASSERT_EQ(b.poll(), Status::Ok);
-	ASSERT_EQ(a.poll(), Status::Ok);
+	drain(a);
+	drain(b);
 
 	EXPECT_EQ(cap.items.size(), count);
 }

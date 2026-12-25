@@ -4,9 +4,9 @@
 #include <cstdint>
 
 #include "licom/helpers/span.hpp"
+#include "licom/state/modifiers.hpp"
 #include "licom/types/base.hpp"
 #include "licom/types/pubsub.hpp"
-#include "licom/state/modifiers.hpp"
 
 namespace licom::state {
 
@@ -19,14 +19,40 @@ namespace licom::state {
 	 * @param modifiers Control modifiers for the publish message.
 	 */
 	using TopicHandler = void (*)(types::TopicId topic, types::NodeId sender,
-	                              helpers::Span<const std::uint8_t> payload, const state::SectionModifiers& modifiers, void* user_ctx);
+	                              helpers::Span<const std::uint8_t> payload,
+	                              const state::SectionModifiers& modifiers, void* user_ctx);
+
+	/** @brief Which deadline of a topic was violated. */
+	enum class DeadlineViolation : std::uint8_t {
+		Local,     ///< No sample from anyone within TopicEntry::local_deadline_ms.
+		Publisher, ///< A publisher missed the UPDATE_DEADLINE it announced.
+	};
+
+	/**
+	 * @brief Called once per violation; the next sample re-arms supervision.
+	 * @param sender For Local, the publisher of the last sample received.
+	 */
+	using DeadlineViolationHandler = void (*)(types::TopicId topic, types::NodeId sender,
+	                                          DeadlineViolation violation, void* user_ctx);
 
 	/** @brief Compile-time topic table entry; bind via Node::set_topic_handlers(). */
 	struct TopicEntry {
 		types::TopicId id{};
 		TopicHandler handler = nullptr;
-		void* user_ctx = nullptr;
+		void* user_ctx = nullptr; // Shared by both handlers.
+		/** @brief Longest accepted gap between samples; 0 disables. Starts at the first sample. */
+		std::uint32_t local_deadline_ms = 0u;
+		DeadlineViolationHandler on_violation = nullptr;
 	};
+
+	/** @brief Builds an entry with deadline supervision; see DEFINE_TOPIC_ENDPOINT_WITH_DEADLINE.
+	 */
+	[[nodiscard]] constexpr TopicEntry make_deadline_topic(types::TopicId id, TopicHandler handler,
+	                                                       std::uint32_t local_deadline_ms,
+	                                                       DeadlineViolationHandler on_violation,
+	                                                       void* user_ctx = nullptr) {
+		return TopicEntry{ id, handler, user_ctx, local_deadline_ms, on_violation };
+	}
 
 } // namespace licom::state
 
@@ -42,6 +68,18 @@ namespace licom::state {
 	}
 
 /**
+ * @brief Declares a TopicEntry with a local update deadline and a violation handler.
+ * @param id_val      Numeric topic ID (u16).
+ * @param fn          TopicHandler function pointer.
+ * @param deadline_ms Local deadline in milliseconds; 0 supervises only publisher deadlines.
+ * @param violation   DeadlineViolationHandler function pointer.
+ * @param ...         Optional user context pointer (defaults to nullptr).
+ */
+#define DEFINE_TOPIC_ENDPOINT_WITH_DEADLINE(id_val, fn, deadline_ms, violation, ...)               \
+	::licom::state::make_deadline_topic(::licom::types::TopicId(id_val), (fn), (deadline_ms),      \
+	                                    (violation), ##__VA_ARGS__)
+
+/**
  * @brief Defines a compile-time topic table and binds it on @p node.
  * @note Binding does not subscribe; call Node::subscribe_topics() for that.
  */
@@ -51,4 +89,3 @@ namespace licom::state {
 		(node).set_topic_handlers(::licom::helpers::Span<const ::licom::state::TopicEntry>(        \
 			licom_topics_table_, sizeof(licom_topics_table_) / sizeof(licom_topics_table_[0])));   \
 	} while (0)
-

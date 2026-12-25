@@ -6,17 +6,22 @@
 #include <optional>
 
 #include "licom/config.hpp"
-#include "licom/status.hpp"
 #include "licom/helpers/span.hpp"
 #include "licom/interfaces/clock.hpp"
 #include "licom/interfaces/crypto.hpp"
+#include "licom/interfaces/key_store.hpp"
 #include "licom/interfaces/random.hpp"
 #include "licom/interfaces/storage.hpp"
 #include "licom/interfaces/transport.hpp"
 #include "licom/state/endpoints.hpp"
 #include "licom/state/link_state.hpp"
-#include "licom/state/topics.hpp"
 #include "licom/state/modifiers.hpp"
+#if LICOM_RX_QUEUE_SLOTS > 0
+#include "licom/state/rx_queue.hpp"
+#endif
+#include "licom/state/topics.hpp"
+#include "licom/status.hpp"
+#include "licom/tx_options.hpp"
 #include "licom/types/base.hpp"
 #include "licom/types/capabilities.hpp"
 #include "licom/types/priority.hpp"
@@ -51,6 +56,15 @@ namespace licom {
 
 	/** @brief Callback invoked when a peer appears, restarts, leaves, or times out. */
 	using PeerEventCallback = void (*)(types::NodeId peer_id, PeerEvent event, void* user_ctx);
+
+#if LICOM_ENABLE_TIMING
+	/**
+	 * @brief Fallback for a missed publisher UPDATE_DEADLINE on topics whose table entry has
+	 *        no violation handler.
+	 */
+	using DeadlineMissCallback = void (*)(types::TopicId topic, types::NodeId sender,
+	                                      void* user_ctx);
+#endif
 
 	/** @brief Node-level fatal or dynamic ID assignment failure reasons. */
 	enum class NodeFailure : std::uint8_t {
@@ -105,6 +119,14 @@ namespace licom {
 		bool allow_unicast_publish_to_single_subscriber = true;
 #endif
 
+#if LICOM_ENABLE_TIMING
+		/**
+		 * @brief True if IClock is synchronised with the peers' clocks. When false, sections
+		 *        carrying DELIVERY_DEADLINE are discarded, as the specification requires.
+		 */
+		bool clock_synchronized = false;
+#endif
+
 		/** @brief Default client request timeout in milliseconds. */
 		std::uint32_t request_timeout_ms = 2000u;
 	};
@@ -116,7 +138,8 @@ namespace licom {
 	public:
 		Node(interfaces::ITransport& transport, interfaces::IClock& clock,
 		     interfaces::IStorage& storage, interfaces::IRandom& random,
-		     interfaces::ICryptoBackend* crypto = nullptr);
+		     interfaces::ICryptoBackend* crypto = nullptr,
+		     interfaces::IKeyStore* key_store = nullptr);
 
 		Node(const Node&) = delete;
 		Node& operator=(const Node&) = delete;
@@ -136,7 +159,11 @@ namespace licom {
 		/** @brief Gracefully departs by broadcasting ADVERTISEMENT(ttl=0) and halting. */
 		[[nodiscard]] Status leave();
 
-		/** @brief Drains available datagrams from the transport and dispatches sections. */
+		/**
+		 * @brief Receives available datagrams and dispatches their sections.
+		 * @details With an RX queue, messages are dispatched by priority (spec §7.3), and a
+		 *		  call made from inside a callback does nothing.
+		 */
 		[[nodiscard]] Status poll();
 
 		/** @brief Advances periodic housekeeping (probing, adv refresh, peer TTL, retries). */
@@ -151,6 +178,7 @@ namespace licom {
 		 */
 		void set_topic_handlers(helpers::Span<const state::TopicEntry> table) {
 			topic_handlers_ = table;
+			local_watches_ = {};
 		}
 
 		/**
@@ -158,8 +186,7 @@ namespace licom {
 		 * @return Status::BadValue if no table is bound, Status::NoResources if it exceeds the
 		 *         subscription capacity, otherwise the result of subscribe_multiple().
 		 */
-		[[nodiscard]] Status
-		subscribe_topics(types::Priority prio = types::Priority::default_value());
+		[[nodiscard]] Status subscribe_topics(const ControlOptions& opts = {});
 
 		/**
 		 * @brief Registers a callback for subscribed topics that have no topic table entry.
@@ -169,6 +196,26 @@ namespace licom {
 			on_publish_ = cb;
 			on_publish_ctx_ = user_ctx;
 		}
+
+		/** @brief Observes modifiers attached to control sections (ACK, SUBSCRIBE, ...). */
+		void set_control_modifier_handler(ControlModifierObserver cb, void* user_ctx = nullptr) {
+			on_control_modifiers_ = cb;
+			on_control_modifiers_ctx_ = user_ctx;
+		}
+
+#if LICOM_ENABLE_TIMING
+		/** @brief Registers a callback for missed publication update deadlines. */
+		void set_deadline_miss_handler(DeadlineMissCallback cb, void* user_ctx = nullptr) {
+			on_deadline_miss_ = cb;
+			on_deadline_miss_ctx_ = user_ctx;
+		}
+
+		/** @brief Local time in the TIMESTAMP format: microseconds modulo 2^32. */
+		[[nodiscard]] std::uint32_t now_us() const {
+			// IClock is millisecond based; the product stays consistent across its wrap.
+			return static_cast<std::uint32_t>(clock_.now_ms() * 1000u);
+		}
+#endif
 
 		/** @brief Registers a callback for reliable unicast delivery failures. */
 		void set_delivery_failure_handler(DeliveryFailureCallback cb, void* user_ctx = nullptr) {
@@ -240,14 +287,12 @@ namespace licom {
 		 *         peer is unknown, Status::NoResources if the request/inflight table is full,
 		 *         or an encoding/transport error.
 		 */
-		[[nodiscard]] Status request(types::NodeId dest_id, types::EndpointId endpoint_id,
-		                             helpers::Span<const std::uint8_t> payload,
-		                             state::ResponseCallback on_response,
-		                             state::RequestFailureCallback on_failure = nullptr,
-		                             void* user_ctx = nullptr,
-		                             types::TransactionId* out_tx_id = nullptr,
-		                             types::Priority prio = types::Priority::default_value(),
-		                             std::uint32_t timeout_ms = 0u);
+		[[nodiscard]] Status
+		request(types::NodeId dest_id, types::EndpointId endpoint_id,
+		        helpers::Span<const std::uint8_t> payload, state::ResponseCallback on_response,
+		        state::RequestFailureCallback on_failure = nullptr, void* user_ctx = nullptr,
+		        types::TransactionId* out_tx_id = nullptr, const RequestOptions& opts = {},
+		        std::uint32_t timeout_ms = 0u);
 
 		/**
 		 * @brief Sends a single-topic PUBLISH datagram.
@@ -258,7 +303,7 @@ namespace licom {
 		 */
 		[[nodiscard]] Status publish(types::TopicId topic,
 		                             helpers::Span<const std::uint8_t> payload,
-		                             types::Priority prio = types::Priority::default_value());
+		                             const PublishOptions& opts = {});
 
 		/**
 		 * @brief Sends a single-topic PUBLISH datagram.
@@ -268,13 +313,12 @@ namespace licom {
 		 *         error).
 		 */
 		[[nodiscard]] Status publish(const types::PublishItem& item,
-		                             types::Priority prio = types::Priority::default_value()) {
-			return publish(item.topic, item.payload, prio);
+		                             const PublishOptions& opts = {}) {
+			return publish(item.topic, item.payload, opts);
 		}
 
-		[[nodiscard]] Status
-		publish_multiple(helpers::Span<const types::PublishItem> items,
-		                 types::Priority prio = types::Priority::default_value());
+		[[nodiscard]] Status publish_multiple(helpers::Span<const types::PublishItem> items,
+		                                      const PublishOptions& opts = {});
 
 		/**
 		 * @brief Records the subscription locally, joins the topic group (if supported), and
@@ -284,12 +328,11 @@ namespace licom {
 		 * @return Status::NoResources if the local subscription set is full, a transport error
 		 *         from join_topic()/send_broadcast(), or an encoding/transport error.
 		 */
-		[[nodiscard]] Status subscribe(types::TopicId topic,
-		                               types::Priority prio = types::Priority::default_value());
+		[[nodiscard]] Status subscribe(types::TopicId topic, const ControlOptions& opts = {});
 
 		/**
 		 * @brief Records multiple subscriptions locally, joins their topic groups (if supported),
-		 *        and broadcasts SUBSCRIBE sections sharing @p prio.
+		 *        and broadcasts SUBSCRIBE sections sharing @p opts.
 		 * @details Rolls back local subscription and group-join changes on failure so state stays
 		 *          consistent; splits across multiple datagrams if @p topics exceeds frame/MTU
 		 * limits.
@@ -298,20 +341,18 @@ namespace licom {
 		 * @return Status::Ok, Status::BadValue if @p topics is empty, Status::NoResources if the
 		 *         local subscription set is full, or an encoding/transport error.
 		 */
-		[[nodiscard]] Status
-		subscribe_multiple(helpers::Span<const types::TopicId> topics,
-		                   types::Priority prio = types::Priority::default_value());
+		[[nodiscard]] Status subscribe_multiple(helpers::Span<const types::TopicId> topics,
+		                                        const ControlOptions& opts = {});
 
 		/**
 		 * @brief Broadcasts SUBSCRIBE(U=1), leaves the topic group, and removes the local
 		 *        subscription.
 		 * @return Status::Ok, or an encoding/transport error from send_broadcast().
 		 */
-		[[nodiscard]] Status unsubscribe(types::TopicId topic,
-		                                 types::Priority prio = types::Priority::default_value());
+		[[nodiscard]] Status unsubscribe(types::TopicId topic, const ControlOptions& opts = {});
 
 		/**
-		 * @brief Broadcasts SUBSCRIBE(U=1) sections sharing @p prio, leaves the topic groups,
+		 * @brief Broadcasts SUBSCRIBE(U=1) sections sharing @p opts, leaves the topic groups,
 		 *        and removes the local subscriptions.
 		 * @details Splits across multiple datagrams if @p topics exceeds frame/MTU limits.
 		 *          Local state and group memberships are left as-is if a broadcast fails after
@@ -319,9 +360,8 @@ namespace licom {
 		 * @return Status::Ok, Status::BadValue if @p topics is empty, or an encoding/transport
 		 *         error from send_broadcast().
 		 */
-		[[nodiscard]] Status
-		unsubscribe_multiple(helpers::Span<const types::TopicId> topics,
-		                     types::Priority prio = types::Priority::default_value());
+		[[nodiscard]] Status unsubscribe_multiple(helpers::Span<const types::TopicId> topics,
+		                                          const ControlOptions& opts = {});
 
 		// --- Discovery & Low-level TX ---
 
@@ -330,8 +370,7 @@ namespace licom {
 		 * @note Usually not needed; Node sends startup and periodic TTL refresh advertisements
 		 *       automatically when NodeConfig::advertisement_ttl_s is non-zero.
 		 */
-		[[nodiscard]] Status advertise(std::uint16_t ttl_s,
-		                               types::Priority prio = types::Priority::default_value());
+		[[nodiscard]] Status advertise(std::uint16_t ttl_s, const ControlOptions& opts = {});
 
 		/**
 		 * @brief Broadcasts a SOLICITATION(P=0) discovery query.
@@ -339,7 +378,7 @@ namespace licom {
 		 *       Active state when NodeConfig::solicit_on_startup is true.
 		 */
 		[[nodiscard]] Status solicit(types::NodeId target_id = types::NodeId::broadcast(),
-		                             types::Priority prio = types::Priority::default_value());
+		                             const ControlOptions& opts = {});
 
 		/**
 		 * @brief Sends a pre-built reliable unicast message (`A=1`) and tracks it for ACK/retry.
@@ -386,8 +425,23 @@ namespace licom {
 
 	private:
 		// Incoming datagram & section dispatch
+		/** @brief Admission: checks and validates, then queues or dispatches. */
 		void handle_datagram(helpers::Span<const std::uint8_t> datagram,
 		                     const state::LinkAddress& src);
+		/** @brief Dispatches the sections of an admitted message and ACKs it. */
+		void dispatch_message(const wire::MessageView& view, const state::LinkAddress& src,
+		                      std::uint32_t rx_time_us, std::uint32_t rx_ms);
+		/** @brief Records an accepted sequence number in the sender's duplicate window. */
+		void mark_seen(const wire::CommonHeader& header);
+#if LICOM_RX_QUEUE_SLOTS > 0
+		using RxQueueType = state::RxQueue<kRxQueueSlots, kPriorityLevels,
+		                                   kRxEvictOnFull ? kRxRealtimeReserved : 0u,
+		                                   kRxEvictOnFull, kSchedBurstLimit>;
+		[[nodiscard]] Status poll_queued();
+		/** @brief Reads up to kRxIngestLimit datagrams; @p idle is set on WouldBlock. */
+		[[nodiscard]] Status ingest(bool& idle);
+		void dispatch_slot(RxQueueType::Slot& slot);
+#endif
 		void handle_section(const wire::CommonHeader& header, const state::LinkAddress& src,
 		                    const wire::ParsedSection& section,
 		                    const state::SectionModifiers& modifiers);
@@ -404,6 +458,7 @@ namespace licom {
 		void handle_response(const wire::CommonHeader& header, const wire::ResponseSection& resp,
 		                     const state::SectionModifiers& modifiers);
 
+		/** @brief Delivers a subscribed PUBLISH to its topic handler or the publish handler. */
 		void dispatch_publish(types::NodeId sender, const wire::PublishSection& pub,
 		                      const state::SectionModifiers& modifiers);
 
@@ -415,9 +470,6 @@ namespace licom {
 
 		/** @brief Re-broadcasts SUBSCRIBE for all active local subscriptions. */
 		void resubscribe_all(types::Priority prio = types::Priority::default_value());
-
-		/** @brief Delivers a subscribed PUBLISH to its topic handler or the publish handler. */
-		void dispatch_publish(types::NodeId sender, const wire::PublishSection& pub);
 
 		// Identity state machine & discovery helpers
 		void enter_active_state(std::uint32_t now_ms);
@@ -443,7 +495,7 @@ namespace licom {
 
 		/**
 		 * @brief Sends a unicast RESPONSE (optionally piggybacking an ACK for @p ack_seq).
-		 * @details Called internally only for now.
+		 * @details Called internally only, at least for now.
 		 * @return Status::Ok or an encoding/transport error.
 		 */
 		[[nodiscard]] Status response(types::NodeId dest_id, const state::LinkAddress& dest_addr,
@@ -451,7 +503,7 @@ namespace licom {
 		                              types::ResponseStatus status,
 		                              helpers::Span<const std::uint8_t> payload,
 		                              std::optional<types::SequenceNumber> ack_seq = std::nullopt,
-		                              types::Priority prio = types::Priority::default_value());
+		                              const ResponseOptions& opts = {});
 
 		// Utility helpers
 		[[nodiscard]] wire::CommonHeader make_header(types::NodeId dest, types::Priority prio,
@@ -462,8 +514,102 @@ namespace licom {
 		void notify_peer_event(types::NodeId id, PeerEvent ev);
 		void clear_inflight_for(types::NodeId id);
 		[[nodiscard]] std::size_t effective_tx_cap() const noexcept;
-		[[nodiscard]] std::size_t effective_max_rx() const;
 		[[nodiscard]] Status check_tx(Status built, std::size_t size, types::NodeId dest) const;
+		/** @brief Emits an EAUXDATA extension section when @p aux_data is non-empty. */
+		[[nodiscard]] Status write_aux_data(wire::MessageBuilder& builder,
+		                                    helpers::Span<const std::uint8_t> aux_data) const;
+
+#if LICOM_ENABLE_SECURITY
+		struct TxSecurityContext {
+			bool active = false;
+			types::SecuritySuite suite{};
+			std::uint8_t key_id = 0u;
+			types::NodeId dest_id{};
+			types::RestartEpoch epoch{};
+			types::CryptoSequence crypto_seq{};
+		};
+
+		[[nodiscard]] static std::uint16_t compiled_suites_mask() noexcept;
+		[[nodiscard]] bool is_tx_suite_compatible(
+			types::SecuritySuite suite, types::NodeId dest_id, const state::PeerEntry* peer,
+			types::SecurityPolicy required_policy, std::optional<std::uint8_t> key_id_override,
+			const interfaces::KeyMetadata* override_meta, std::uint8_t& out_key_id) const;
+		[[nodiscard]] Status prepare_tx_security(types::NodeId dest_id,
+		                                         std::optional<std::uint8_t> key_id_override,
+		                                         TxSecurityContext& out_ctx);
+		[[nodiscard]] Status begin_tx_message(wire::MessageBuilder& builder,
+		                                      const wire::CommonHeader& hdr, types::NodeId dest_id,
+		                                      std::optional<std::uint8_t> key_id_override,
+		                                      TxSecurityContext& out_ctx);
+		[[nodiscard]] Status finish_tx_message(const wire::MessageBuilder& builder,
+		                                       const TxSecurityContext& ctx,
+		                                       helpers::Span<std::uint8_t> buf,
+		                                       helpers::Span<const std::uint8_t>& out_datagram);
+		[[nodiscard]] Status reprotect_retransmit(state::InflightEntry& entry);
+#endif
+
+#if LICOM_ENABLE_TIMING
+		/** @brief Writes the set TIMING modifiers. Must directly precede the target section. */
+		[[nodiscard]] static Status write_timing(wire::MessageBuilder& builder,
+		                                         types::TimingType type,
+		                                         const std::optional<types::Duration>& time);
+		[[nodiscard]] static Status
+		write_timestamp(wire::MessageBuilder& builder,
+		                const std::optional<std::uint32_t>& timestamp_us);
+		[[nodiscard]] Status write_publish_timing(wire::MessageBuilder& builder,
+		                                          const PublishOptions& opts) const;
+		[[nodiscard]] bool misses_delivery_deadline(const state::SectionModifiers& mods) const;
+
+		// Messages NACKed for TIMING, so their retransmissions are not ACKed as duplicates.
+		struct TimingNack {
+			bool used = false;
+			types::NodeId sender{};
+			types::SequenceNumber seq{};
+			types::RestartEpoch epoch{};
+		};
+		void remember_timing_nack(const wire::CommonHeader& header);
+		[[nodiscard]] bool was_timing_nacked(const wire::CommonHeader& header) const;
+
+		std::array<TimingNack, kMaxInflight> timing_nacks_{};
+		std::size_t next_timing_nack_ = 0u;
+
+		// UPDATE_DEADLINE supervision, one slot per (sender, topic).
+		struct UpdateWatch {
+			bool armed = false;
+			types::NodeId sender{};
+			types::TopicId topic{};
+			std::uint32_t due_ms = 0u;
+		};
+		/** @brief Re-arms for this sample; true if the previous deadline had already passed. */
+		[[nodiscard]] bool watch_update_deadline(types::NodeId sender, types::TopicId topic,
+		                                         const state::SectionModifiers& mods);
+		void report_update_miss(types::TopicId topic, types::NodeId sender);
+		void expire_update_watches(std::uint32_t now_ms);
+		void clear_update_watches_for(types::NodeId sender);
+		void clear_update_watches_for_topic(types::TopicId topic);
+
+		std::array<UpdateWatch, kMaxUpdateDeadlines> update_watches_{};
+		std::uint32_t rx_time_us_ = 0u;  // Reception time of the message being dispatched.
+		std::uint32_t delivery_us_ = 0u; // Time its dispatch started.
+		DeadlineMissCallback on_deadline_miss_ = nullptr;
+		void* on_deadline_miss_ctx_ = nullptr;
+#endif
+
+		/** @brief Table entry for @p topic, or nullptr. */
+		[[nodiscard]] const state::TopicEntry* find_topic_entry(types::TopicId topic) const;
+
+		// Local update deadlines, indexed like topic_handlers_.
+		struct LocalWatch {
+			bool armed = false;
+			types::NodeId sender{};
+			std::uint32_t due_ms = 0u;
+		};
+		[[nodiscard]] bool watch_local_deadline(const state::TopicEntry& entry,
+		                                        types::NodeId sender);
+		void expire_local_watches(std::uint32_t now_ms);
+		void clear_local_watch(types::TopicId topic);
+
+		std::array<LocalWatch, kMaxSubscriptions> local_watches_{};
 
 		// Platform dependencies
 		interfaces::ITransport& transport_;
@@ -471,6 +617,7 @@ namespace licom {
 		interfaces::IStorage& storage_;
 		interfaces::IRandom& random_;
 		interfaces::ICryptoBackend* crypto_ = nullptr;
+		interfaces::IKeyStore* key_store_ = nullptr;
 
 		// Configuration & protocol state
 		NodeConfig cfg_{};
@@ -529,8 +676,16 @@ namespace licom {
 		ControlModifierObserver on_control_modifiers_ = nullptr;
 		void* on_control_modifiers_ctx_ = nullptr;
 
+		std::uint32_t rx_ms_ = 0u; // Reception time (ms) of the message being dispatched.
+
 		// Reusable static RX/TX datagram buffers
+#if LICOM_RX_QUEUE_SLOTS > 0
+		RxQueueType rx_queue_{};
+		RxQueueType::Slot* filling_ = nullptr; // Slot of the datagram being admitted.
+		bool polling_ = false;
+#else
 		std::array<std::uint8_t, LICOM_MAX_MESSAGE> rx_buf_{};
+#endif
 		std::array<std::uint8_t, LICOM_MAX_MESSAGE> tx_buf_{};
 	};
 

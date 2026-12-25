@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <initializer_list>
 #include <utility>
 #include <vector>
 
@@ -9,6 +10,7 @@
 #include "licom/types/base.hpp"
 #include "licom/wire/message.hpp"
 #include "licom/wire/sections.hpp"
+#include "node_test_helpers.hpp"
 #include "sim/sim_clock.hpp"
 #include "sim/sim_network.hpp"
 #include "sim/sim_random.hpp"
@@ -17,15 +19,116 @@
 namespace {
 	using namespace licom;
 	using namespace licom::sim;
+	using namespace licom::test;
 	using namespace licom::types;
 	using namespace licom::wire;
+
+	struct FailCap {
+		NodeFailure reason = NodeFailure::IdAssignmentFailed;
+		std::size_t count = 0u;
+
+		static void on_fail(NodeFailure r, void* ctx) {
+			auto* s = static_cast<FailCap*>(ctx);
+			s->reason = r;
+			++s->count;
+		}
+	};
+
+	class NodeIdentity : public ::testing::Test {
+	protected:
+		SimClock clk;
+		SimRandom rng{ 201u };
+		SimNetwork net{ &clk, &rng };
+
+		std::array<std::uint8_t, LICOM_MAX_MESSAGE> rx_buf{};
+		std::size_t rx_len = 0u;
+
+		static HardwareId make_hw(std::uint8_t b0, std::uint8_t b1, std::uint8_t b2,
+		                          std::uint8_t b3) {
+			HardwareId hw{};
+			const std::array<std::uint8_t, 4u> raw{ b0, b1, b2, b3 };
+			EXPECT_TRUE(hw.assign(as_bytes(raw)));
+			return hw;
+		}
+
+		static HardwareId make_hw(std::uint8_t last_byte) {
+			return make_hw(0x01u, 0x00u, 0x00u, last_byte);
+		}
+
+		static NodeConfig make_static_cfg(NodeId id, const HardwareId& hw) {
+			NodeConfig cfg = make_quiet_cfg(id);
+			cfg.hardware_id = hw;
+			return cfg;
+		}
+
+		static NodeConfig make_fast_dynamic_cfg(const HardwareId& hw, bool quiet = true) {
+			NodeConfig cfg{};
+			cfg.node_id = NodeId::solicitation();
+			cfg.hardware_id = hw;
+			cfg.startup_jitter_max_ms = 0u;
+			cfg.probe_interval_min_ms = 50u;
+			cfg.probe_interval_max_ms = 50u;
+			cfg.solicit_on_startup = false;
+			if (quiet) {
+				cfg.startup_adv_count = 0u;
+			}
+			return cfg;
+		}
+
+		static void send_broadcast_adv(SimTransport& tr, NodeId sender,
+		                               helpers::Span<const std::uint8_t> hw, std::uint8_t ver = 1u) {
+			std::array<std::uint8_t, 64u> buf{};
+			MessageBuilder mb(helpers::Span<std::uint8_t>(buf.data(), buf.size()));
+			CommonHeader hdr{};
+			hdr.destination = NodeId::broadcast();
+			hdr.sender = sender;
+			ASSERT_EQ(mb.write_header(hdr), Status::Ok);
+			AdvertisementSection adv{};
+			adv.ver = ver;
+			adv.ttl = 10u;
+			adv.ttl_in_seconds = true;
+			adv.payload = hw;
+			ASSERT_EQ(mb.write_section(adv), Status::Ok);
+			ASSERT_EQ(tr.send_broadcast(mb.written(), Priority::default_value()), Status::Ok);
+		}
+
+		static void send_broadcast_probe(SimTransport& tr, NodeId target,
+		                                 helpers::Span<const std::uint8_t> hw) {
+			std::array<std::uint8_t, 64u> buf{};
+			MessageBuilder mb(helpers::Span<std::uint8_t>(buf.data(), buf.size()));
+			CommonHeader hdr{};
+			hdr.destination = NodeId::broadcast();
+			hdr.sender = NodeId::solicitation();
+			ASSERT_EQ(mb.write_header(hdr), Status::Ok);
+			SolicitationSection sol{};
+			sol.probe = true;
+			sol.target_id = target;
+			sol.payload = hw;
+			ASSERT_EQ(mb.write_section(sol), Status::Ok);
+			ASSERT_EQ(tr.send_broadcast(mb.written(), Priority::default_value()), Status::Ok);
+		}
+
+		void step_all(std::initializer_list<licom::Node*> nodes, int steps,
+		              std::uint32_t step_ms = 50u) {
+			for (int i = 0; i < steps; ++i) {
+				clk.advance_ms(step_ms);
+				for (licom::Node* n : nodes) {
+					n->tick();
+				}
+				for (licom::Node* n : nodes) {
+					ASSERT_EQ(n->poll(), Status::Ok);
+				}
+			}
+		}
+
+		std::vector<ParsedSection> next_frame(SimTransport& tr) {
+			return licom::test::next_frame(tr, rx_buf, rx_len);
+		}
+	};
+
 } // namespace
 
-TEST(NodeIdentity, DynamicIdProbesAndAdvertisesOnStartup) {
-	SimClock clk;
-	SimRandom rng(201u);
-	SimNetwork net(&clk, &rng);
-
+TEST_F(NodeIdentity, DynamicIdProbesAndAdvertisesOnStartup) {
 	SimStorage st_a;
 	SimStorage st_b;
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
@@ -34,11 +137,7 @@ TEST(NodeIdentity, DynamicIdProbesAndAdvertisesOnStartup) {
 	licom::Node a(tr_a, clk, st_a, rng);
 	licom::Node b(tr_b, clk, st_b, rng);
 
-	NodeConfig cfg_b{};
-	cfg_b.node_id = NodeId(2u);
-	cfg_b.startup_adv_count = 0u;
-	cfg_b.solicit_on_startup = false;
-	ASSERT_EQ(b.init(cfg_b), Status::Ok);
+	ASSERT_EQ(b.init(make_quiet_cfg(NodeId(2u))), Status::Ok);
 
 	NodeConfig cfg_a{};
 	cfg_a.node_id = NodeId::solicitation(); // dynamic
@@ -48,12 +147,7 @@ TEST(NodeIdentity, DynamicIdProbesAndAdvertisesOnStartup) {
 	EXPECT_TRUE(a.state().self_id.is_broadcast());
 
 	// Startup jitter + 3 probes (up to 500 ms).
-	for (int i = 0; i < 12; ++i) {
-		clk.advance_ms(50u);
-		a.tick();
-		ASSERT_EQ(b.poll(), Status::Ok);
-		ASSERT_EQ(a.poll(), Status::Ok);
-	}
+	step_all({ &a, &b }, 12);
 
 	EXPECT_EQ(a.identity_state(), IdentityState::Active);
 	EXPECT_TRUE(a.state().self_id.is_dynamic());
@@ -63,78 +157,35 @@ TEST(NodeIdentity, DynamicIdProbesAndAdvertisesOnStartup) {
 	ASSERT_NE(peer_a, nullptr);
 }
 
-TEST(NodeIdentity, ProbingYieldsToLowerHwIdAndBacksOff) {
-	SimClock clk;
-	SimRandom rng(202u);
-	SimNetwork net(&clk, &rng);
+TEST_F(NodeIdentity, ProbingYieldsToLowerHwIdAndBacksOff) {
+	rng = SimRandom(202u);
 
 	SimStorage st_a;
-	SimStorage st_b;
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 
-	HardwareId hw_high{};
-	const std::array<std::uint8_t, 4u> b_high{ 0x02u, 0x00u, 0x00u, 0x01u };
-	ASSERT_TRUE(hw_high.assign(helpers::Span<const std::uint8_t>(b_high.data(), b_high.size())));
-
-	HardwareId hw_low{};
-	const std::array<std::uint8_t, 4u> b_low{ 0x01u, 0x00u, 0x00u, 0x01u };
-	ASSERT_TRUE(hw_low.assign(helpers::Span<const std::uint8_t>(b_low.data(), b_low.size())));
+	const HardwareId hw_high = make_hw(0x02u, 0x00u, 0x00u, 0x01u);
+	const HardwareId hw_low = make_hw(0x01u, 0x00u, 0x00u, 0x01u);
 
 	licom::Node a(tr_a, clk, st_a, rng);
-	struct FailCap {
-		NodeFailure reason = NodeFailure::IdCollision;
-		std::size_t count = 0u;
-		static void on_fail(NodeFailure r, void* ctx) {
-			auto* s = static_cast<FailCap*>(ctx);
-			s->reason = r;
-			++s->count;
-		}
-	} fail_cap;
+	FailCap fail_cap{};
+	fail_cap.reason = NodeFailure::IdCollision;
 	a.set_node_failure_handler(&FailCap::on_fail, &fail_cap);
 
-	NodeConfig cfg_a{};
-	cfg_a.node_id = NodeId::solicitation();
-	cfg_a.hardware_id = hw_high;
-	cfg_a.startup_jitter_max_ms = 0u;
-	cfg_a.probe_interval_min_ms = 50u;
-	cfg_a.probe_interval_max_ms = 50u;
+	NodeConfig cfg_a = make_fast_dynamic_cfg(hw_high, false);
 	cfg_a.max_probe_attempts = 2u;
 	cfg_a.probe_backoff_ms = 200u;
 	ASSERT_EQ(a.init(cfg_a), Status::Ok);
 
 	// Probe 1.
 	a.tick();
-	std::array<std::uint8_t, 64u> rx_buf{};
-	std::size_t rx_len = 0u;
-	state::LinkAddress rx_src{};
-	ASSERT_EQ(
-		tr_b.receive(helpers::Span<std::uint8_t>(rx_buf.data(), rx_buf.size()), rx_len, rx_src),
-		Status::Ok);
-	MessageView v1{};
-	ASSERT_EQ(MessageView::parse(helpers::Span<const std::uint8_t>(rx_buf.data(), rx_len), v1),
-	          Status::Ok);
-	SectionIterator it1(v1.sections);
-	ParsedSection s1{};
-	ASSERT_EQ(it1.next(s1), Status::Ok);
-	ASSERT_NE(s1.as_solicitation(), nullptr);
-	const NodeId cand1 = s1.as_solicitation()->target_id;
+	const auto s1 = next_frame(tr_b);
+	ASSERT_FALSE(s1.empty());
+	ASSERT_NE(s1[0].as_solicitation(), nullptr);
+	const NodeId cand1 = s1[0].as_solicitation()->target_id;
 
 	// Competing probe with lower hw_id forces abandon.
-	{
-		std::array<std::uint8_t, 64u> buf{};
-		MessageBuilder mb(helpers::Span<std::uint8_t>(buf.data(), buf.size()));
-		CommonHeader hdr{};
-		hdr.destination = NodeId::broadcast();
-		hdr.sender = NodeId::solicitation();
-		ASSERT_EQ(mb.write_header(hdr), Status::Ok);
-		SolicitationSection sol{};
-		sol.probe = true;
-		sol.target_id = cand1;
-		sol.payload = hw_low.view();
-		ASSERT_EQ(mb.write_section(sol), Status::Ok);
-		ASSERT_EQ(tr_b.send_broadcast(mb.written(), Priority::default_value()), Status::Ok);
-	}
+	send_broadcast_probe(tr_b, cand1, hw_low.view());
 	ASSERT_EQ(a.poll(), Status::Ok);
 	EXPECT_EQ(a.identity_state(), IdentityState::Probing);
 
@@ -143,82 +194,38 @@ TEST(NodeIdentity, ProbingYieldsToLowerHwIdAndBacksOff) {
 	tr_b.clear_rx();
 	clk.advance_ms(50u);
 	a.tick();
-	ASSERT_EQ(
-		tr_b.receive(helpers::Span<std::uint8_t>(rx_buf.data(), rx_buf.size()), rx_len, rx_src),
-		Status::Ok);
-	MessageView v2{};
-	ASSERT_EQ(MessageView::parse(helpers::Span<const std::uint8_t>(rx_buf.data(), rx_len), v2),
-	          Status::Ok);
-	SectionIterator it2(v2.sections);
-	ParsedSection s2{};
-	ASSERT_EQ(it2.next(s2), Status::Ok);
-	const NodeId cand2 = s2.as_solicitation()->target_id;
+	const auto s2 = next_frame(tr_b);
+	ASSERT_FALSE(s2.empty());
+	ASSERT_NE(s2[0].as_solicitation(), nullptr);
+	const NodeId cand2 = s2[0].as_solicitation()->target_id;
 
-	{
-		std::array<std::uint8_t, 64u> buf{};
-		MessageBuilder mb(helpers::Span<std::uint8_t>(buf.data(), buf.size()));
-		CommonHeader hdr{};
-		hdr.destination = NodeId::broadcast();
-		hdr.sender = cand2;
-		ASSERT_EQ(mb.write_header(hdr), Status::Ok);
-		AdvertisementSection adv{};
-		adv.ttl = 10u;
-		adv.ttl_in_seconds = true;
-		adv.payload = hw_low.view();
-		ASSERT_EQ(mb.write_section(adv), Status::Ok);
-		ASSERT_EQ(tr_b.send_broadcast(mb.written(), Priority::default_value()), Status::Ok);
-	}
+	send_broadcast_adv(tr_b, cand2, hw_low.view());
 	ASSERT_EQ(a.poll(), Status::Ok);
 	EXPECT_EQ(a.identity_state(), IdentityState::ProbeBackoff);
 	EXPECT_EQ(fail_cap.count, 1u);
 	EXPECT_EQ(fail_cap.reason, NodeFailure::IdAssignmentFailed);
 }
 
-TEST(NodeIdentity, StaticCollisionHaltsHigherHwId) {
-	SimClock clk;
-	SimRandom rng(203u);
-	SimNetwork net(&clk, &rng);
+TEST_F(NodeIdentity, StaticCollisionHaltsHigherHwId) {
+	rng = SimRandom(203u);
 
 	SimStorage st_low;
 	SimStorage st_high;
 	auto& tr_low = net.add_node(SimNetwork::make_addr(1u));
 	auto& tr_high = net.add_node(SimNetwork::make_addr(2u));
 
-	HardwareId hw_low{};
-	const std::array<std::uint8_t, 4u> bl{ 0x01u, 0x02u, 0x03u, 0x04u };
-	ASSERT_TRUE(hw_low.assign(helpers::Span<const std::uint8_t>(bl.data(), bl.size())));
-
-	HardwareId hw_high{};
-	const std::array<std::uint8_t, 4u> bh{ 0x01u, 0x02u, 0x03u, 0x05u };
-	ASSERT_TRUE(hw_high.assign(helpers::Span<const std::uint8_t>(bh.data(), bh.size())));
+	const HardwareId hw_low = make_hw(0x01u, 0x02u, 0x03u, 0x04u);
+	const HardwareId hw_high = make_hw(0x01u, 0x02u, 0x03u, 0x05u);
 
 	licom::Node n_low(tr_low, clk, st_low, rng);
 	licom::Node n_high(tr_high, clk, st_high, rng);
 
-	struct FailCap {
-		NodeFailure reason = NodeFailure::IdAssignmentFailed;
-		std::size_t count = 0u;
-		static void on_fail(NodeFailure r, void* ctx) {
-			auto* s = static_cast<FailCap*>(ctx);
-			s->reason = r;
-			++s->count;
-		}
-	} fail_low, fail_high;
-
+	FailCap fail_low, fail_high;
 	n_low.set_node_failure_handler(&FailCap::on_fail, &fail_low);
 	n_high.set_node_failure_handler(&FailCap::on_fail, &fail_high);
 
-	NodeConfig cfg_low{};
-	cfg_low.node_id = NodeId(0x0010u);
-	cfg_low.hardware_id = hw_low;
-	cfg_low.startup_adv_count = 0u;
-	cfg_low.solicit_on_startup = false;
-
-	NodeConfig cfg_high{};
-	cfg_high.node_id = NodeId(0x0010u);
-	cfg_high.hardware_id = hw_high;
-	cfg_high.startup_adv_count = 0u;
-	cfg_high.solicit_on_startup = false;
+	const NodeConfig cfg_low = make_static_cfg(NodeId(0x0010u), hw_low);
+	const NodeConfig cfg_high = make_static_cfg(NodeId(0x0010u), hw_high);
 
 	ASSERT_EQ(n_low.init(cfg_low), Status::Ok);
 	ASSERT_EQ(n_high.init(cfg_high), Status::Ok);
@@ -231,143 +238,66 @@ TEST(NodeIdentity, StaticCollisionHaltsHigherHwId) {
 
 	tr_high.clear_rx();
 	ASSERT_EQ(n_low.init(cfg_low), Status::Ok);
-	{
-		std::array<std::uint8_t, 64u> buf{};
-		MessageBuilder mb(helpers::Span<std::uint8_t>(buf.data(), buf.size()));
-		CommonHeader hdr{};
-		hdr.destination = NodeId::broadcast();
-		hdr.sender = NodeId(0x0010u);
-		ASSERT_EQ(mb.write_header(hdr), Status::Ok);
-		AdvertisementSection adv{};
-		adv.ttl = 10u;
-		adv.ttl_in_seconds = true;
-		adv.payload = hw_high.view();
-		ASSERT_EQ(mb.write_section(adv), Status::Ok);
-		ASSERT_EQ(tr_high.send_broadcast(mb.written(), Priority::default_value()), Status::Ok);
-	}
+	send_broadcast_adv(tr_high, NodeId(0x0010u), hw_high.view());
 	ASSERT_EQ(n_low.poll(), Status::Ok);
 	EXPECT_EQ(n_low.identity_state(), IdentityState::Active);
 	EXPECT_EQ(fail_low.count, 0u);
 	EXPECT_GE(tr_high.pending_rx(), 1u);
 }
 
-TEST(NodeIdentity, DynamicCollisionYieldsAndReprobes) {
-	SimClock clk;
-	SimRandom rng(205u);
-	SimNetwork net(&clk, &rng);
+TEST_F(NodeIdentity, DynamicCollisionYieldsAndReprobes) {
+	rng = SimRandom(205u);
 
 	SimStorage st_a;
-	SimStorage st_b;
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 
-	HardwareId hw_high{};
-	const std::array<std::uint8_t, 4u> bh{ 0x02u, 0x00u, 0x00u, 0x02u };
-	ASSERT_TRUE(hw_high.assign(helpers::Span<const std::uint8_t>(bh.data(), bh.size())));
-
-	HardwareId hw_low{};
-	const std::array<std::uint8_t, 4u> bl{ 0x01u, 0x00u, 0x00u, 0x01u };
-	ASSERT_TRUE(hw_low.assign(helpers::Span<const std::uint8_t>(bl.data(), bl.size())));
+	const HardwareId hw_high = make_hw(0x02u, 0x00u, 0x00u, 0x02u);
+	const HardwareId hw_low = make_hw(0x01u, 0x00u, 0x00u, 0x01u);
 
 	licom::Node a(tr_a, clk, st_a, rng);
-	NodeConfig cfg_a{};
-	cfg_a.node_id = NodeId::solicitation(); // dynamic
+	NodeConfig cfg_a = make_quiet_cfg(NodeId::solicitation());
 	cfg_a.hardware_id = hw_high;
-	cfg_a.solicit_on_startup = false;
-	cfg_a.startup_adv_count = 0u;
 	ASSERT_EQ(a.init(cfg_a), Status::Ok);
 
 	// Probe until Active.
-	for (int i = 0; i < 12; ++i) {
-		clk.advance_ms(50u);
-		a.tick();
-		ASSERT_EQ(a.poll(), Status::Ok);
-	}
+	step_all({ &a }, 12);
 	ASSERT_EQ(a.identity_state(), IdentityState::Active);
 	const NodeId claimed_id = a.state().self_id;
 	ASSERT_TRUE(claimed_id.is_dynamic());
 
 	// Lower hw_id ADV forces yield + re-probe.
-	std::array<std::uint8_t, 64u> buf{};
-	MessageBuilder mb(helpers::Span<std::uint8_t>(buf.data(), buf.size()));
-	CommonHeader hdr{};
-	hdr.destination = NodeId::broadcast();
-	hdr.sender = claimed_id;
-	ASSERT_EQ(mb.write_header(hdr), Status::Ok);
-	AdvertisementSection adv{};
-	adv.ttl = 10u;
-	adv.ttl_in_seconds = true;
-	adv.payload = hw_low.view();
-	ASSERT_EQ(mb.write_section(adv), Status::Ok);
-	ASSERT_EQ(tr_b.send_broadcast(mb.written(), Priority::default_value()), Status::Ok);
+	send_broadcast_adv(tr_b, claimed_id, hw_low.view());
 
 	ASSERT_EQ(a.poll(), Status::Ok);
 	EXPECT_EQ(a.identity_state(), IdentityState::Probing);
 	EXPECT_TRUE(a.state().self_id.is_broadcast());
 }
 
-TEST(NodeIdentity, ConflictingProbeAdvertisesAndBadVersionIgnored) {
-	SimClock clk;
-	SimRandom rng(206u);
-	SimNetwork net(&clk, &rng);
+TEST_F(NodeIdentity, ConflictingProbeAdvertisesAndBadVersionIgnored) {
+	rng = SimRandom(206u);
 
 	SimStorage st_a;
-	SimStorage st_b;
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 
 	licom::Node a(tr_a, clk, st_a, rng);
-	NodeConfig cfg_a{};
-	cfg_a.node_id = NodeId(0xB100u);
-	cfg_a.startup_adv_count = 0u;
-	cfg_a.solicit_on_startup = false;
-	ASSERT_EQ(a.init(cfg_a), Status::Ok);
+	ASSERT_EQ(a.init(make_quiet_cfg(NodeId(0xB100u))), Status::Ok);
 	tr_b.clear_rx();
 
-	HardwareId hw_other{};
-	const std::array<std::uint8_t, 4u> bo{ 0xAAu, 0xBBu, 0xCCu, 0xDDu };
-	ASSERT_TRUE(hw_other.assign(helpers::Span<const std::uint8_t>(bo.data(), bo.size())));
+	const HardwareId hw_other = make_hw(0xAAu, 0xBBu, 0xCCu, 0xDDu);
 
 	// ver=2 ADV ignored.
-	{
-		std::array<std::uint8_t, 64u> buf{};
-		MessageBuilder mb(helpers::Span<std::uint8_t>(buf.data(), buf.size()));
-		CommonHeader hdr{};
-		hdr.destination = NodeId::broadcast();
-		hdr.sender = NodeId(0x0042u);
-		ASSERT_EQ(mb.write_header(hdr), Status::Ok);
-		AdvertisementSection adv{};
-		adv.ver = 2u; // incompatible with v1
-		adv.ttl = 10u;
-		adv.ttl_in_seconds = true;
-		adv.payload = hw_other.view();
-		ASSERT_EQ(mb.write_section(adv), Status::Ok);
-		ASSERT_EQ(tr_b.send_broadcast(mb.written(), Priority::default_value()), Status::Ok);
-	}
+	send_broadcast_adv(tr_b, NodeId(0x0042u), hw_other.view(), 2u);
 	ASSERT_EQ(a.poll(), Status::Ok);
 	EXPECT_EQ(a.state().peers.find(NodeId(0x0042u)), nullptr);
 
 	// Conflicting probe answered with ADV.
-	{
-		std::array<std::uint8_t, 64u> buf{};
-		MessageBuilder mb(helpers::Span<std::uint8_t>(buf.data(), buf.size()));
-		CommonHeader hdr{};
-		hdr.destination = NodeId::broadcast();
-		hdr.sender = NodeId::solicitation();
-		ASSERT_EQ(mb.write_header(hdr), Status::Ok);
-		SolicitationSection sol{};
-		sol.probe = true;
-		sol.target_id = NodeId(0xB100u);
-		sol.payload = hw_other.view();
-		ASSERT_EQ(mb.write_section(sol), Status::Ok);
-		ASSERT_EQ(tr_b.send_broadcast(mb.written(), Priority::default_value()), Status::Ok);
-	}
+	send_broadcast_probe(tr_b, NodeId(0xB100u), hw_other.view());
 	tr_b.clear_rx();
 	ASSERT_EQ(a.poll(), Status::Ok);
 	ASSERT_GE(tr_b.pending_rx(), 1u);
 
-	std::array<std::uint8_t, 64u> rx_buf{};
-	std::size_t rx_len = 0u;
 	state::LinkAddress rx_src{};
 	ASSERT_EQ(
 		tr_b.receive(helpers::Span<std::uint8_t>(rx_buf.data(), rx_buf.size()), rx_len, rx_src),
@@ -382,21 +312,15 @@ TEST(NodeIdentity, ConflictingProbeAdvertisesAndBadVersionIgnored) {
 	EXPECT_EQ(view.header.sender, NodeId(0xB100u));
 }
 
-TEST(NodeIdentity, BroadcastSolicitationTriggersJitteredReply) {
-	SimClock clk;
-	SimRandom rng(207u);
-	SimNetwork net(&clk, &rng);
+TEST_F(NodeIdentity, BroadcastSolicitationTriggersJitteredReply) {
+	rng = SimRandom(207u);
 
 	SimStorage st_a;
-	SimStorage st_b;
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 
 	licom::Node a(tr_a, clk, st_a, rng);
-	NodeConfig cfg_a{};
-	cfg_a.node_id = NodeId(10u);
-	cfg_a.startup_adv_count = 0u;
-	cfg_a.solicit_on_startup = false;
+	NodeConfig cfg_a = make_quiet_cfg(NodeId(10u));
 	cfg_a.startup_jitter_max_ms = 50u;
 	ASSERT_EQ(a.init(cfg_a), Status::Ok);
 	tr_b.clear_rx();
@@ -422,8 +346,6 @@ TEST(NodeIdentity, BroadcastSolicitationTriggersJitteredReply) {
 	a.tick();
 
 	ASSERT_GE(tr_b.pending_rx(), 1u);
-	std::array<std::uint8_t, 64u> rx_buf{};
-	std::size_t rx_len = 0u;
 	state::LinkAddress rx_src{};
 	ASSERT_EQ(
 		tr_b.receive(helpers::Span<std::uint8_t>(rx_buf.data(), rx_buf.size()), rx_len, rx_src),
@@ -438,13 +360,10 @@ TEST(NodeIdentity, BroadcastSolicitationTriggersJitteredReply) {
 	ASSERT_NE(sec.as_advertisement(), nullptr);
 }
 
-TEST(NodeIdentity, UnknownSenderRestartAndLinkAddrUpdate) {
-	SimClock clk;
-	SimRandom rng(208u);
-	SimNetwork net(&clk, &rng);
+TEST_F(NodeIdentity, UnknownSenderRestartAndLinkAddrUpdate) {
+	rng = SimRandom(208u);
 
 	SimStorage st_a;
-	SimStorage st_b;
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 	auto& tr_b_new = net.add_node(SimNetwork::make_addr(9u));
@@ -457,11 +376,7 @@ TEST(NodeIdentity, UnknownSenderRestartAndLinkAddrUpdate) {
 		},
 		&events_a);
 
-	NodeConfig cfg_a{};
-	cfg_a.node_id = NodeId(1u);
-	cfg_a.startup_adv_count = 0u;
-	cfg_a.solicit_on_startup = false;
-	ASSERT_EQ(a.init(cfg_a), Status::Ok);
+	ASSERT_EQ(a.init(make_quiet_cfg(NodeId(1u))), Status::Ok);
 
 	auto send_pub_from = [&](SimTransport& src, std::uint16_t seq, std::uint8_t epoch) {
 		std::array<std::uint8_t, 64u> buf{};
@@ -475,7 +390,7 @@ TEST(NodeIdentity, UnknownSenderRestartAndLinkAddrUpdate) {
 		PublishSection pub{};
 		pub.topic_id = TopicId(1u);
 		const std::array<std::uint8_t, 1u> pl{ 0x01u };
-		pub.payload = helpers::Span<const std::uint8_t>(pl.data(), pl.size());
+		pub.payload = as_bytes(pl);
 		ASSERT_EQ(mb.write_section(pub), Status::Ok);
 		ASSERT_EQ(src.send_unicast(tr_a.address(), mb.written(), Priority::default_value()),
 		          Status::Ok);
@@ -509,47 +424,25 @@ TEST(NodeIdentity, UnknownSenderRestartAndLinkAddrUpdate) {
 }
 
 // Note: caller must ensure unique HardwareIds.
-TEST(NodeIdentity, SameHwIdTreatedAsLoopback) {
-	SimClock clk;
-	SimRandom rng(601u);
-	SimNetwork net(&clk, &rng);
+TEST_F(NodeIdentity, SameHwIdTreatedAsLoopback) {
+	rng = SimRandom(601u);
 
 	SimStorage st_a, st_b;
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 
 	// Same HardwareId and static NodeId.
-	HardwareId same_hw{};
-	const std::array<std::uint8_t, 4u> raw_hw{ 0xDEu, 0xADu, 0xBEu, 0xEFu };
-	ASSERT_TRUE(same_hw.assign(helpers::Span<const std::uint8_t>(raw_hw.data(), raw_hw.size())));
+	const HardwareId same_hw = make_hw(0xDEu, 0xADu, 0xBEu, 0xEFu);
 
 	licom::Node a(tr_a, clk, st_a, rng);
 	licom::Node b(tr_b, clk, st_b, rng);
 
-	struct FailCap {
-		std::size_t count = 0u;
-		static void on_fail(NodeFailure, void* ctx) {
-			++static_cast<FailCap*>(ctx)->count;
-		}
-	} fail_a, fail_b;
-
+	FailCap fail_a, fail_b;
 	a.set_node_failure_handler(&FailCap::on_fail, &fail_a);
 	b.set_node_failure_handler(&FailCap::on_fail, &fail_b);
 
-	NodeConfig cfg_a{};
-	cfg_a.node_id = NodeId(0x0020u);
-	cfg_a.hardware_id = same_hw;
-	cfg_a.startup_adv_count = 0u;
-	cfg_a.solicit_on_startup = false;
-
-	NodeConfig cfg_b{};
-	cfg_b.node_id = NodeId(0x0020u);
-	cfg_b.hardware_id = same_hw;
-	cfg_b.startup_adv_count = 0u;
-	cfg_b.solicit_on_startup = false;
-
-	ASSERT_EQ(a.init(cfg_a), Status::Ok);
-	ASSERT_EQ(b.init(cfg_b), Status::Ok);
+	ASSERT_EQ(a.init(make_static_cfg(NodeId(0x0020u), same_hw)), Status::Ok);
+	ASSERT_EQ(b.init(make_static_cfg(NodeId(0x0020u), same_hw)), Status::Ok);
 
 	// Matching hw_id ignored as loopback.
 	ASSERT_EQ(a.advertise(10u), Status::Ok);
@@ -558,51 +451,23 @@ TEST(NodeIdentity, SameHwIdTreatedAsLoopback) {
 	EXPECT_EQ(fail_b.count, 0u);
 }
 
-TEST(NodeIdentity, StaticCollisionEmptyHwIdHalts) {
-	SimClock clk;
-	SimRandom rng(602u);
-	SimNetwork net(&clk, &rng);
+TEST_F(NodeIdentity, StaticCollisionEmptyHwIdHalts) {
+	rng = SimRandom(602u);
 
 	SimStorage st_a;
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 
-	HardwareId hw_a{};
-	const std::array<std::uint8_t, 4u> raw_a{ 0x01u, 0x02u, 0x03u, 0x04u };
-	ASSERT_TRUE(hw_a.assign(helpers::Span<const std::uint8_t>(raw_a.data(), raw_a.size())));
+	const HardwareId hw_a = make_hw(0x01u, 0x02u, 0x03u, 0x04u);
 
 	licom::Node a(tr_a, clk, st_a, rng);
-	struct FailCap {
-		NodeFailure reason = NodeFailure::IdAssignmentFailed;
-		std::size_t count = 0u;
-		static void on_fail(NodeFailure r, void* ctx) {
-			auto* s = static_cast<FailCap*>(ctx);
-			s->reason = r;
-			++s->count;
-		}
-	} fail_a;
+	FailCap fail_a;
 	a.set_node_failure_handler(&FailCap::on_fail, &fail_a);
 
-	NodeConfig cfg_a{};
-	cfg_a.node_id = NodeId(0x0030u);
-	cfg_a.hardware_id = hw_a;
-	cfg_a.startup_adv_count = 0u;
-	cfg_a.solicit_on_startup = false;
-	ASSERT_EQ(a.init(cfg_a), Status::Ok);
+	ASSERT_EQ(a.init(make_static_cfg(NodeId(0x0030u), hw_a)), Status::Ok);
 
 	// ADV claiming A's ID with empty hw_id.
-	std::array<std::uint8_t, 64u> buf{};
-	MessageBuilder mb(helpers::Span<std::uint8_t>(buf.data(), buf.size()));
-	CommonHeader hdr{};
-	hdr.destination = NodeId::broadcast();
-	hdr.sender = NodeId(0x0030u);
-	ASSERT_EQ(mb.write_header(hdr), Status::Ok);
-	AdvertisementSection adv{};
-	adv.ttl = 10u;
-	adv.ttl_in_seconds = true;
-	adv.payload = helpers::Span<const std::uint8_t>{}; // empty HardwareId
-	ASSERT_EQ(mb.write_section(adv), Status::Ok);
-	ASSERT_EQ(tr_b.send_broadcast(mb.written(), Priority::default_value()), Status::Ok);
+	send_broadcast_adv(tr_b, NodeId(0x0030u), helpers::Span<const std::uint8_t>{});
 
 	ASSERT_EQ(a.poll(), Status::Ok);
 	EXPECT_EQ(a.identity_state(), IdentityState::Halted);
@@ -610,23 +475,14 @@ TEST(NodeIdentity, StaticCollisionEmptyHwIdHalts) {
 	EXPECT_EQ(fail_a.reason, NodeFailure::IdCollision);
 }
 
-TEST(NodeIdentity, PartitionMergeHaltsCollidingStaticPairs) {
-	SimClock clk;
-	SimRandom rng(701u);
-	SimNetwork net(&clk, &rng);
+TEST_F(NodeIdentity, PartitionMergeHaltsCollidingStaticPairs) {
+	rng = SimRandom(701u);
 
 	SimStorage st_a, st_b, st_c, st_d;
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 	auto& tr_c = net.add_node(SimNetwork::make_addr(3u));
 	auto& tr_d = net.add_node(SimNetwork::make_addr(4u));
-
-	auto make_hw = [](std::uint8_t last_byte) {
-		HardwareId hw{};
-		const std::array<std::uint8_t, 4u> raw{ 0x01u, 0x00u, 0x00u, last_byte };
-		EXPECT_TRUE(hw.assign(helpers::Span<const std::uint8_t>(raw.data(), raw.size())));
-		return hw;
-	};
 
 	const HardwareId hw_a = make_hw(0x01u);
 	const HardwareId hw_b = make_hw(0x02u);
@@ -638,34 +494,16 @@ TEST(NodeIdentity, PartitionMergeHaltsCollidingStaticPairs) {
 	licom::Node c(tr_c, clk, st_c, rng);
 	licom::Node d(tr_d, clk, st_d, rng);
 
-	struct FailCap {
-		std::size_t count = 0u;
-		NodeFailure last = NodeFailure::IdAssignmentFailed;
-		static void on_fail(NodeFailure r, void* ctx) {
-			auto* s = static_cast<FailCap*>(ctx);
-			s->last = r;
-			++s->count;
-		}
-	} fail_a, fail_b, fail_c, fail_d;
-
+	FailCap fail_a, fail_b, fail_c, fail_d;
 	a.set_node_failure_handler(&FailCap::on_fail, &fail_a);
 	b.set_node_failure_handler(&FailCap::on_fail, &fail_b);
 	c.set_node_failure_handler(&FailCap::on_fail, &fail_c);
 	d.set_node_failure_handler(&FailCap::on_fail, &fail_d);
 
-	auto make_cfg = [](NodeId id, const HardwareId& hw) {
-		NodeConfig cfg{};
-		cfg.node_id = id;
-		cfg.hardware_id = hw;
-		cfg.startup_adv_count = 0u;
-		cfg.solicit_on_startup = false;
-		return cfg;
-	};
-
-	ASSERT_EQ(a.init(make_cfg(NodeId(0x0010u), hw_a)), Status::Ok);
-	ASSERT_EQ(b.init(make_cfg(NodeId(0x0020u), hw_b)), Status::Ok);
-	ASSERT_EQ(c.init(make_cfg(NodeId(0x0010u), hw_c)), Status::Ok);
-	ASSERT_EQ(d.init(make_cfg(NodeId(0x0020u), hw_d)), Status::Ok);
+	ASSERT_EQ(a.init(make_static_cfg(NodeId(0x0010u), hw_a)), Status::Ok);
+	ASSERT_EQ(b.init(make_static_cfg(NodeId(0x0020u), hw_b)), Status::Ok);
+	ASSERT_EQ(c.init(make_static_cfg(NodeId(0x0010u), hw_c)), Status::Ok);
+	ASSERT_EQ(d.init(make_static_cfg(NodeId(0x0020u), hw_d)), Status::Ok);
 
 	ASSERT_EQ(a.advertise(10u), Status::Ok);
 	ASSERT_EQ(b.advertise(10u), Status::Ok);
@@ -685,15 +523,13 @@ TEST(NodeIdentity, PartitionMergeHaltsCollidingStaticPairs) {
 	EXPECT_EQ(c.identity_state(), IdentityState::Halted);
 	EXPECT_EQ(d.identity_state(), IdentityState::Halted);
 	EXPECT_EQ(fail_c.count, 1u);
-	EXPECT_EQ(fail_c.last, NodeFailure::IdCollision);
+	EXPECT_EQ(fail_c.reason, NodeFailure::IdCollision);
 	EXPECT_EQ(fail_d.count, 1u);
-	EXPECT_EQ(fail_d.last, NodeFailure::IdCollision);
+	EXPECT_EQ(fail_d.reason, NodeFailure::IdCollision);
 }
 
-TEST(NodeIdentity, PartitionMergeReprobesCollidingDynamicPairs) {
-	SimClock clk;
-	SimRandom net_rng(702u);
-	SimNetwork net(&clk, &net_rng);
+TEST_F(NodeIdentity, PartitionMergeReprobesCollidingDynamicPairs) {
+	rng = SimRandom(702u);
 
 	SimStorage st_a, st_b, st_c, st_d;
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
@@ -707,13 +543,6 @@ TEST(NodeIdentity, PartitionMergeReprobesCollidingDynamicPairs) {
 	SimRandom rng_c(111u);
 	SimRandom rng_d(222u);
 
-	auto make_hw = [](std::uint8_t last_byte) {
-		HardwareId hw{};
-		const std::array<std::uint8_t, 4u> raw{ 0x01u, 0x00u, 0x00u, last_byte };
-		EXPECT_TRUE(hw.assign(helpers::Span<const std::uint8_t>(raw.data(), raw.size())));
-		return hw;
-	};
-
 	const HardwareId hw_a = make_hw(0x01u); // < C
 	const HardwareId hw_b = make_hw(0x02u); // < D
 	const HardwareId hw_c = make_hw(0x03u);
@@ -724,22 +553,10 @@ TEST(NodeIdentity, PartitionMergeReprobesCollidingDynamicPairs) {
 	licom::Node c(tr_c, clk, st_c, rng_c);
 	licom::Node d(tr_d, clk, st_d, rng_d);
 
-	auto make_cfg = [](const HardwareId& hw) {
-		NodeConfig cfg{};
-		cfg.node_id = NodeId::solicitation(); // dynamic
-		cfg.hardware_id = hw;
-		cfg.startup_jitter_max_ms = 0u;
-		cfg.probe_interval_min_ms = 50u;
-		cfg.probe_interval_max_ms = 50u;
-		cfg.startup_adv_count = 0u;
-		cfg.solicit_on_startup = false;
-		return cfg;
-	};
-
-	ASSERT_EQ(a.init(make_cfg(hw_a)), Status::Ok);
-	ASSERT_EQ(b.init(make_cfg(hw_b)), Status::Ok);
-	ASSERT_EQ(c.init(make_cfg(hw_c)), Status::Ok);
-	ASSERT_EQ(d.init(make_cfg(hw_d)), Status::Ok);
+	ASSERT_EQ(a.init(make_fast_dynamic_cfg(hw_a)), Status::Ok);
+	ASSERT_EQ(b.init(make_fast_dynamic_cfg(hw_b)), Status::Ok);
+	ASSERT_EQ(c.init(make_fast_dynamic_cfg(hw_c)), Status::Ok);
+	ASSERT_EQ(d.init(make_fast_dynamic_cfg(hw_d)), Status::Ok);
 
 	// Probe isolated so pairs collide.
 	for (int i = 0; i < 6; ++i) {
@@ -782,17 +599,7 @@ TEST(NodeIdentity, PartitionMergeReprobesCollidingDynamicPairs) {
 	EXPECT_EQ(d.identity_state(), IdentityState::Probing);
 
 	// Re-probe to unique IDs.
-	for (int i = 0; i < 20; ++i) {
-		clk.advance_ms(50u);
-		a.tick();
-		b.tick();
-		c.tick();
-		d.tick();
-		ASSERT_EQ(a.poll(), Status::Ok);
-		ASSERT_EQ(b.poll(), Status::Ok);
-		ASSERT_EQ(c.poll(), Status::Ok);
-		ASSERT_EQ(d.poll(), Status::Ok);
-	}
+	step_all({ &a, &b, &c, &d }, 20);
 
 	EXPECT_EQ(a.state().self_id, init_a);
 	EXPECT_EQ(b.state().self_id, init_b);
@@ -810,10 +617,8 @@ TEST(NodeIdentity, PartitionMergeReprobesCollidingDynamicPairs) {
 	EXPECT_NE(id_c, id_d);
 }
 
-TEST(NodeIdentity, ThreeNodeDynamicContentionResolvesUnique) {
-	SimClock clk;
-	SimRandom net_rng(401u);
-	SimNetwork net(&clk, &net_rng);
+TEST_F(NodeIdentity, ThreeNodeDynamicContentionResolvesUnique) {
+	rng = SimRandom(401u);
 
 	SimStorage st_a, st_b, st_c;
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
@@ -825,43 +630,20 @@ TEST(NodeIdentity, ThreeNodeDynamicContentionResolvesUnique) {
 	SimRandom rng_b(777u);
 	SimRandom rng_c(777u);
 
-	HardwareId hw_a{}, hw_b{}, hw_c{};
-	const std::array<std::uint8_t, 4u> ba{ 0x01u, 0x00u, 0x00u, 0x01u }; // lowest
-	const std::array<std::uint8_t, 4u> bb{ 0x01u, 0x00u, 0x00u, 0x02u }; // middle
-	const std::array<std::uint8_t, 4u> bc{ 0x01u, 0x00u, 0x00u, 0x03u }; // highest
-	ASSERT_TRUE(hw_a.assign(helpers::Span<const std::uint8_t>(ba.data(), ba.size())));
-	ASSERT_TRUE(hw_b.assign(helpers::Span<const std::uint8_t>(bb.data(), bb.size())));
-	ASSERT_TRUE(hw_c.assign(helpers::Span<const std::uint8_t>(bc.data(), bc.size())));
+	const HardwareId hw_a = make_hw(0x01u); // lowest
+	const HardwareId hw_b = make_hw(0x02u); // middle
+	const HardwareId hw_c = make_hw(0x03u); // highest
 
 	licom::Node a(tr_a, clk, st_a, rng_a);
 	licom::Node b(tr_b, clk, st_b, rng_b);
 	licom::Node c(tr_c, clk, st_c, rng_c);
 
-	auto make_cfg = [](const HardwareId& hw) {
-		NodeConfig cfg{};
-		cfg.node_id = NodeId::solicitation(); // dynamic
-		cfg.hardware_id = hw;
-		cfg.startup_jitter_max_ms = 0u;
-		cfg.probe_interval_min_ms = 50u;
-		cfg.probe_interval_max_ms = 50u;
-		cfg.solicit_on_startup = false;
-		return cfg;
-	};
-
-	ASSERT_EQ(a.init(make_cfg(hw_a)), Status::Ok);
-	ASSERT_EQ(b.init(make_cfg(hw_b)), Status::Ok);
-	ASSERT_EQ(c.init(make_cfg(hw_c)), Status::Ok);
+	ASSERT_EQ(a.init(make_fast_dynamic_cfg(hw_a, false)), Status::Ok);
+	ASSERT_EQ(b.init(make_fast_dynamic_cfg(hw_b, false)), Status::Ok);
+	ASSERT_EQ(c.init(make_fast_dynamic_cfg(hw_c, false)), Status::Ok);
 
 	// Probe, resolve, advertise.
-	for (int i = 0; i < 40; ++i) {
-		clk.advance_ms(50u);
-		a.tick();
-		b.tick();
-		c.tick();
-		ASSERT_EQ(a.poll(), Status::Ok);
-		ASSERT_EQ(b.poll(), Status::Ok);
-		ASSERT_EQ(c.poll(), Status::Ok);
-	}
+	step_all({ &a, &b, &c }, 40);
 
 	// Converge to unique dynamic IDs.
 	ASSERT_EQ(a.identity_state(), IdentityState::Active);
@@ -892,10 +674,8 @@ TEST(NodeIdentity, ThreeNodeDynamicContentionResolvesUnique) {
 	EXPECT_NE(c.state().peers.find(id_b), nullptr);
 }
 
-TEST(NodeIdentity, FourNodeMixedStaticDynamicDiscovery) {
-	SimClock clk;
-	SimRandom net_rng(501u);
-	SimNetwork net(&clk, &net_rng);
+TEST_F(NodeIdentity, FourNodeMixedStaticDynamicDiscovery) {
+	rng = SimRandom(501u);
 
 	SimStorage st_s1, st_s2, st_d1, st_d2;
 	auto& tr_s1 = net.add_node(SimNetwork::make_addr(1u));
@@ -931,17 +711,7 @@ TEST(NodeIdentity, FourNodeMixedStaticDynamicDiscovery) {
 	ASSERT_EQ(d1.init(cfg_d1), Status::Ok);
 	ASSERT_EQ(d2.init(cfg_d2), Status::Ok);
 
-	for (int i = 0; i < 20; ++i) {
-		clk.advance_ms(50u);
-		s1.tick();
-		s2.tick();
-		d1.tick();
-		d2.tick();
-		ASSERT_EQ(s1.poll(), Status::Ok);
-		ASSERT_EQ(s2.poll(), Status::Ok);
-		ASSERT_EQ(d1.poll(), Status::Ok);
-		ASSERT_EQ(d2.poll(), Status::Ok);
-	}
+	step_all({ &s1, &s2, &d1, &d2 }, 20);
 
 	ASSERT_EQ(d1.identity_state(), IdentityState::Active);
 	ASSERT_EQ(d2.identity_state(), IdentityState::Active);
@@ -965,10 +735,8 @@ TEST(NodeIdentity, FourNodeMixedStaticDynamicDiscovery) {
 	}
 }
 
-TEST(NodeIdentity, LateJoinerDiscoversPeersViaSolicit) {
-	SimClock clk;
-	SimRandom rng(502u);
-	SimNetwork net(&clk, &rng);
+TEST_F(NodeIdentity, LateJoinerDiscoversPeersViaSolicit) {
+	rng = SimRandom(502u);
 
 	SimStorage st_a, st_b, st_c;
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
@@ -979,18 +747,8 @@ TEST(NodeIdentity, LateJoinerDiscoversPeersViaSolicit) {
 	licom::Node b(tr_b, clk, st_b, rng);
 	licom::Node c(tr_c, clk, st_c, rng);
 
-	NodeConfig cfg_a{};
-	cfg_a.node_id = NodeId(1u);
-	cfg_a.startup_adv_count = 0u; // rely on C's startup SOLICITATION
-	cfg_a.solicit_on_startup = false;
-
-	NodeConfig cfg_b{};
-	cfg_b.node_id = NodeId(2u);
-	cfg_b.startup_adv_count = 0u;
-	cfg_b.solicit_on_startup = false;
-
-	ASSERT_EQ(a.init(cfg_a), Status::Ok);
-	ASSERT_EQ(b.init(cfg_b), Status::Ok);
+	ASSERT_EQ(a.init(make_quiet_cfg(NodeId(1u))), Status::Ok);
+	ASSERT_EQ(b.init(make_quiet_cfg(NodeId(2u))), Status::Ok);
 
 	// Late joiner.
 	NodeConfig cfg_c{};
@@ -998,15 +756,7 @@ TEST(NodeIdentity, LateJoinerDiscoversPeersViaSolicit) {
 	cfg_c.solicit_on_startup = true;
 	ASSERT_EQ(c.init(cfg_c), Status::Ok);
 
-	for (int i = 0; i < 10; ++i) {
-		clk.advance_ms(50u);
-		a.tick();
-		b.tick();
-		c.tick();
-		ASSERT_EQ(a.poll(), Status::Ok);
-		ASSERT_EQ(b.poll(), Status::Ok);
-		ASSERT_EQ(c.poll(), Status::Ok);
-	}
+	step_all({ &a, &b, &c }, 10);
 
 	EXPECT_NE(c.state().peers.find(NodeId(1u)), nullptr);
 	EXPECT_NE(c.state().peers.find(NodeId(2u)), nullptr);
@@ -1014,10 +764,8 @@ TEST(NodeIdentity, LateJoinerDiscoversPeersViaSolicit) {
 	EXPECT_NE(b.state().peers.find(NodeId(3u)), nullptr);
 }
 
-TEST(NodeIdentity, LateJoinerMutualDiscoveryViaSolicit) {
-	SimClock clk;
-	SimRandom rng(502u);
-	SimNetwork net(&clk, &rng);
+TEST_F(NodeIdentity, LateJoinerMutualDiscoveryViaSolicit) {
+	rng = SimRandom(502u);
 
 	SimStorage st_a, st_b, st_c;
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
@@ -1028,18 +776,8 @@ TEST(NodeIdentity, LateJoinerMutualDiscoveryViaSolicit) {
 	licom::Node b(tr_b, clk, st_b, rng);
 	licom::Node c(tr_c, clk, st_c, rng);
 
-	NodeConfig cfg_a{};
-	cfg_a.node_id = NodeId(1u);
-	cfg_a.startup_adv_count = 0u; // rely on C's startup SOLICITATION
-	cfg_a.solicit_on_startup = false;
-
-	NodeConfig cfg_b{};
-	cfg_b.node_id = NodeId(2u);
-	cfg_b.startup_adv_count = 0u;
-	cfg_b.solicit_on_startup = false;
-
-	ASSERT_EQ(a.init(cfg_a), Status::Ok);
-	ASSERT_EQ(b.init(cfg_b), Status::Ok);
+	ASSERT_EQ(a.init(make_quiet_cfg(NodeId(1u))), Status::Ok);
+	ASSERT_EQ(b.init(make_quiet_cfg(NodeId(2u))), Status::Ok);
 
 	NodeConfig cfg_c{};
 	cfg_c.node_id = NodeId(3u);
@@ -1047,15 +785,7 @@ TEST(NodeIdentity, LateJoinerMutualDiscoveryViaSolicit) {
 	cfg_c.startup_adv_count = 0u; // rely on A/B resp
 	ASSERT_EQ(c.init(cfg_c), Status::Ok);
 
-	for (int i = 0; i < 10; ++i) {
-		clk.advance_ms(50u);
-		a.tick();
-		b.tick();
-		c.tick();
-		ASSERT_EQ(a.poll(), Status::Ok);
-		ASSERT_EQ(b.poll(), Status::Ok);
-		ASSERT_EQ(c.poll(), Status::Ok);
-	}
+	step_all({ &a, &b, &c }, 10);
 
 	EXPECT_NE(c.state().peers.find(NodeId(1u)), nullptr);
 	EXPECT_NE(c.state().peers.find(NodeId(2u)), nullptr);
@@ -1063,10 +793,8 @@ TEST(NodeIdentity, LateJoinerMutualDiscoveryViaSolicit) {
 	EXPECT_NE(b.state().peers.find(NodeId(3u)), nullptr);
 }
 
-TEST(NodeIdentity, ThreeNodeLossyStartupConverges) {
-	SimClock clk;
-	SimRandom rng(503u);
-	SimNetwork net(&clk, &rng);
+TEST_F(NodeIdentity, ThreeNodeLossyStartupConverges) {
+	rng = SimRandom(503u);
 	net.config().drop_rate = 0.3;
 
 	SimStorage st_a, st_b, st_c;
@@ -1093,15 +821,7 @@ TEST(NodeIdentity, ThreeNodeLossyStartupConverges) {
 	ASSERT_EQ(c.init(cfg_c), Status::Ok);
 
 	// Run all 3 startup ADVs + jitter.
-	for (int i = 0; i < 20; ++i) {
-		clk.advance_ms(50u);
-		a.tick();
-		b.tick();
-		c.tick();
-		ASSERT_EQ(a.poll(), Status::Ok);
-		ASSERT_EQ(b.poll(), Status::Ok);
-		ASSERT_EQ(c.poll(), Status::Ok);
-	}
+	step_all({ &a, &b, &c }, 20);
 
 	EXPECT_NE(a.state().peers.find(NodeId(2u)), nullptr);
 	EXPECT_NE(a.state().peers.find(NodeId(3u)), nullptr);

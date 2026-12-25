@@ -1,8 +1,14 @@
 #include "licom/node.hpp"
 
 #include "licom/helpers/endian.hpp"
-#include "licom/wire/sections.hpp"
 #include "licom/helpers/extensions.hpp"
+#if LICOM_ENABLE_SECURITY
+#include "licom/helpers/nonce.hpp"
+#if LICOM_ENABLE_SUITE_CRC32
+#include "licom/security/crc32.hpp"
+#endif
+#endif
+#include "licom/wire/sections.hpp"
 
 namespace licom {
 
@@ -40,17 +46,22 @@ namespace licom {
 
 	Node::Node(interfaces::ITransport& transport, interfaces::IClock& clock,
 	           interfaces::IStorage& storage, interfaces::IRandom& random,
-	           interfaces::ICryptoBackend* crypto)
+	           interfaces::ICryptoBackend* crypto, interfaces::IKeyStore* key_store)
 		: transport_(transport), clock_(clock), storage_(storage), random_(random),
-		  crypto_(crypto) {}
+		  crypto_(crypto), key_store_(key_store) {}
 
 	Status Node::init(const NodeConfig& cfg) {
 		cfg_ = cfg;
 		state_.self_caps = cfg.capabilities;
 		state_.self_caps.volatile_only = cfg.volatile_storage;
+		// Advertise only the priority levels this build can actually schedule.
+		state_.self_caps.plvl = kRxQueueSlots > 0 ? types::Priority::own_plvl() : 0u;
 		state_.self_hw_id = cfg.hardware_id.empty() ? transport_.hardware_id() : cfg.hardware_id;
 		state_.peers.clear();
 		state_.inflight.clear();
+#if LICOM_RX_QUEUE_SLOTS > 0
+		rx_queue_.clear();
+#endif
 		leave_all_topics();
 		state_.requests.clear();
 		active_server_requests_ = 0u;
@@ -58,6 +69,23 @@ namespace licom {
 		state_.subscribers.clear();
 #endif
 		state_.next_seq = types::SequenceNumber(0u);
+#if LICOM_ENABLE_SECURITY
+		if (crypto_ != nullptr || key_store_ != nullptr ||
+		    cfg.capabilities.sreq != types::SecurityPolicy::None ||
+		    cfg.capabilities.suite_mask != 0u) {
+			std::array<std::uint8_t, 4u> seq_bytes{};
+			(void) random_.fill(helpers::Span<std::uint8_t>(seq_bytes.data(), seq_bytes.size()));
+			const std::uint32_t raw_seq = helpers::load_le32(seq_bytes.data()) & 0x7FFFFFFFu;
+			state_.next_crypto_seq = types::CryptoSequence(raw_seq);
+		}
+		else {
+			state_.next_crypto_seq = types::CryptoSequence(0u);
+		}
+#endif
+#if LICOM_ENABLE_TIMING
+		update_watches_ = {};
+		timing_nacks_ = {};
+#endif
 
 		if (cfg.volatile_storage) {
 			std::uint8_t rand_byte = 0u;
@@ -113,6 +141,9 @@ namespace licom {
 		}
 		identity_state_ = IdentityState::Halted;
 		state_.inflight.clear();
+#if LICOM_RX_QUEUE_SLOTS > 0
+		rx_queue_.clear();
+#endif
 		state_.requests.drain([](const state::RequestEntry& req) {
 			if (req.on_failure != nullptr) {
 				req.on_failure(req.dest, types::ApplicationService(req.srv),
@@ -121,6 +152,9 @@ namespace licom {
 			}
 		});
 		leave_all_topics();
+#if LICOM_ENABLE_TIMING
+		update_watches_ = {};
+#endif
 		active_server_requests_ = 0u;
 		startup_adv_remaining_ = 0u;
 		ttl_refresh_armed_ = false;
@@ -133,6 +167,16 @@ namespace licom {
 	}
 
 	Status Node::poll() {
+#if LICOM_RX_QUEUE_SLOTS > 0
+		// A callback must not re-enter the queue while one of its slots is being dispatched.
+		if (polling_) {
+			return Status::Ok;
+		}
+		polling_ = true;
+		const Status status = poll_queued();
+		polling_ = false;
+		return status;
+#else
 		for (;;) {
 			std::size_t rx_len = 0u;
 			state::LinkAddress src{};
@@ -148,15 +192,95 @@ namespace licom {
 
 			handle_datagram(helpers::Span<const std::uint8_t>(rx_buf_.data(), rx_len), src);
 		}
+#endif
 	}
 
-	void Node::tick() {
+#if LICOM_RX_QUEUE_SLOTS > 0
+	Status Node::poll_queued() {
+		std::size_t dispatched = 0u; // Non-REALTIME messages, for the budget.
+		Status rx_status = Status::Ok;
+		for (;;) {
+			// Read before every dispatch, so that a newly arrived urgent message goes next.
+			bool idle = false;
+			if (rx_status == Status::Ok) {
+				rx_status = ingest(idle);
+			}
+			// After a transport error, still dispatch what was already accepted.
+			idle = idle || rx_status != Status::Ok;
+
+			if (identity_state_ == IdentityState::Halted) {
+				rx_queue_.clear();
+			}
+			const bool realtime_only = kRxDispatchBudget != 0u && dispatched >= kRxDispatchBudget;
+			RxQueueType::Slot* slot =
+				realtime_only ? rx_queue_.take_realtime() : rx_queue_.take_next();
+			if (slot == nullptr) {
+				if (idle || realtime_only) {
+					return rx_status;
+				}
+				continue;
+			}
+			if (!RxQueueType::is_realtime_level(slot->level)) {
+				++dispatched;
+			}
+			dispatch_slot(*slot);
+		}
+	}
+
+	Status Node::ingest(bool& idle) {
+		for (unsigned n = 0u; n < kRxIngestLimit; ++n) {
+			RxQueueType::Slot* slot = rx_queue_.begin_receive();
+			if (slot == nullptr) {
+				return Status::Ok; // Full: leave the rest in the transport.
+			}
+			std::size_t rx_len = 0u;
+			const Status status = transport_.receive(
+				helpers::Span<std::uint8_t>(slot->data.data(), slot->data.size()), rx_len,
+				slot->meta.src);
+			if (status != Status::Ok) {
+				rx_queue_.discard(*slot);
+				idle = (status == Status::WouldBlock);
+				return idle ? Status::Ok : status;
+			}
+
+			slot->length = rx_len;
+			slot->meta.rx_ms = clock_.now_ms();
+#if LICOM_ENABLE_TIMING
+			slot->meta.rx_time_us = now_us();
+#endif
+			filling_ = slot;
+			handle_datagram(helpers::Span<const std::uint8_t>(slot->data.data(), rx_len),
+			                slot->meta.src);
+			filling_ = nullptr;
+			rx_queue_.discard(*slot); // No-op if it was queued.
+		}
+		return Status::Ok;
+	}
+
+	void Node::dispatch_slot(RxQueueType::Slot& slot) {
+		wire::MessageView view{};
+		if (wire::MessageView::parse_with_suite_tag(
+				helpers::Span<const std::uint8_t>(slot.data.data(), slot.length), view) ==
+		    Status::Ok) {
+			dispatch_message(view, slot.meta.src, slot.meta.rx_time_us, slot.meta.rx_ms);
+		}
+		rx_queue_.release(slot);
+	}
+#endif
+
+void Node::tick() {
 		const std::uint32_t now_ms = clock_.now_ms();
 
 		(void) state_.peers.expire(now_ms, [this](const state::PeerEntry& expired) {
 			clear_inflight_for(expired.id);
+#if LICOM_RX_QUEUE_SLOTS > 0
+			rx_queue_.purge(expired.id);
+#endif
 			notify_peer_event(expired.id, PeerEvent::Timeout);
 			fail_requests_for(expired.id);
+#if LICOM_ENABLE_TIMING
+			clear_update_watches_for(expired.id);
+#endif
 #if LICOM_ENABLE_SUBSCRIBER_TRACKING
 			state_.subscribers.remove_peer(expired.id);
 #endif
@@ -170,6 +294,11 @@ namespace licom {
 				                   types::NackReason::unspecified(), expired.user_ctx);
 			}
 		});
+
+#if LICOM_ENABLE_TIMING
+		expire_update_watches(now_ms);
+#endif
+		expire_local_watches(now_ms);
 
 		if (identity_state_ == IdentityState::Probing) {
 			if (time_reached(now_ms, probe_timer_ms_)) {
@@ -218,25 +347,35 @@ namespace licom {
 			}
 		}
 
-		for (std::size_t i = 0u; i < state::InflightTable::kCapacity; ++i) {
-			state::InflightEntry& entry = state_.inflight.at(i);
-			if (!entry.occupied || !state::InflightTable::is_due(entry, now_ms)) {
-				continue;
-			}
-			if (entry.tx_count >= state::InflightTable::kMaxTransmissions) {
-				const types::NodeId dest = entry.dest;
-				const types::SequenceNumber seq = entry.seq;
-				entry = state::InflightEntry{};
-				fail_request_by_seq(dest, seq, types::NackReason::unspecified());
-				if (on_delivery_failure_ != nullptr) {
-					on_delivery_failure_(dest, seq, std::nullopt, on_delivery_failure_ctx_);
+		// Retransmit in priority order.
+		for (unsigned level = 8u; level-- > 0u;) {
+			for (std::size_t i = 0u; i < state::InflightTable::kCapacity; ++i) {
+				state::InflightEntry& entry = state_.inflight.at(i);
+				if (!entry.occupied || entry.prio.effective().bits() != level ||
+				    !state::InflightTable::is_due(entry, now_ms)) {
+					continue;
 				}
-				continue;
+				if (entry.tx_count >= state::InflightTable::kMaxTransmissions) {
+					const types::NodeId dest = entry.dest;
+					const types::SequenceNumber seq = entry.seq;
+					entry = state::InflightEntry{};
+					fail_request_by_seq(dest, seq, types::NackReason::unspecified());
+					if (on_delivery_failure_ != nullptr) {
+						on_delivery_failure_(dest, seq, std::nullopt, on_delivery_failure_ctx_);
+					}
+					continue;
+				}
+				state::InflightTable::schedule_next_retry(entry, now_ms);
+#if LICOM_ENABLE_SECURITY
+				if (reprotect_retransmit(entry) != Status::Ok) {
+					continue;
+				}
+#endif
+				(void) transport_.send_unicast(
+					entry.dest_addr,
+					helpers::Span<const std::uint8_t>(entry.frame.data(), entry.frame_len),
+					entry.prio);
 			}
-			state::InflightTable::schedule_next_retry(entry, now_ms);
-			(void) transport_.send_unicast(
-				entry.dest_addr,
-				helpers::Span<const std::uint8_t>(entry.frame.data(), entry.frame_len), entry.prio);
 		}
 	}
 
@@ -254,7 +393,7 @@ namespace licom {
 	                     helpers::Span<const std::uint8_t> payload,
 	                     state::ResponseCallback on_response,
 	                     state::RequestFailureCallback on_failure, void* user_ctx,
-	                     types::TransactionId* out_tx_id, types::Priority prio,
+	                     types::TransactionId* out_tx_id, const RequestOptions& opts,
 	                     std::uint32_t timeout_ms) {
 		if (dest_id.is_broadcast() || state_.self_id.is_broadcast() ||
 		    identity_state_ != IdentityState::Active) {
@@ -271,14 +410,39 @@ namespace licom {
 		}
 
 		wire::MessageBuilder builder(helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()));
-		const wire::CommonHeader hdr = make_header(dest_id, prio, true);
+		const wire::CommonHeader hdr = make_header(dest_id, opts.prio, true);
 		wire::RequestSection req{};
 		req.srv = types::ApplicationService::message();
 		req.tx_id = types::TransactionId(raw_tx_id);
 		req.endpoint_id = endpoint_id;
 		req.payload = payload;
 
+#if LICOM_ENABLE_SECURITY
+		TxSecurityContext sec_ctx{};
+		Status status = begin_tx_message(builder, hdr, dest_id, opts.key_id, sec_ctx);
+#else
 		Status status = builder.write_header(hdr);
+#endif
+		if (status == Status::Ok) {
+			status = write_aux_data(builder, opts.aux_data);
+		}
+#if LICOM_ENABLE_TIMING
+		std::optional<std::uint32_t> ts = opts.timestamp_us;
+		if (!ts && opts.delivery_deadline) {
+			ts = now_us();
+		}
+		if (status == Status::Ok) {
+			status = write_timestamp(builder, ts);
+		}
+		if (status == Status::Ok) {
+			status =
+				write_timing(builder, types::TimingType::execution_deadline(), opts.exec_deadline);
+		}
+		if (status == Status::Ok) {
+			status = write_timing(builder, types::TimingType::delivery_deadline(),
+			                      opts.delivery_deadline);
+		}
+#endif
 		if (status == Status::Ok) {
 			status = builder.write_section(req);
 		}
@@ -286,8 +450,20 @@ namespace licom {
 			return status;
 		}
 
+		helpers::Span<const std::uint8_t> datagram{};
+#if LICOM_ENABLE_SECURITY
+		status = finish_tx_message(builder, sec_ctx,
+		                           helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()),
+		                           datagram);
+		if (status != Status::Ok) {
+			return status;
+		}
+#else
+		datagram = builder.written();
+#endif
+
 		const std::uint32_t eff_timeout = (timeout_ms > 0u) ? timeout_ms : cfg_.request_timeout_ms;
-		status = check_tx(status, builder.written().size(), dest_id);
+		status = check_tx(status, datagram.size(), dest_id);
 		if (status != Status::Ok)
 			return status;
 		status = state_.requests.insert(dest_id, raw_tx_id, hdr.sequence, req.srv.raw(),
@@ -297,7 +473,7 @@ namespace licom {
 			return status;
 		}
 
-		status = send_reliable_unicast(dest_id, peer->addr, hdr.sequence, builder.written(), prio);
+		status = send_reliable_unicast(dest_id, peer->addr, hdr.sequence, datagram, opts.prio);
 		if (status != Status::Ok) {
 			(void) state_.requests.remove(dest_id, raw_tx_id);
 			return status;
@@ -312,11 +488,17 @@ namespace licom {
 	Status Node::response(types::NodeId dest_id, const state::LinkAddress& dest_addr,
 	                      types::ApplicationService srv, types::TransactionId tx_id,
 	                      types::ResponseStatus status, helpers::Span<const std::uint8_t> payload,
-	                      std::optional<types::SequenceNumber> ack_seq, types::Priority prio) {
+	                      std::optional<types::SequenceNumber> ack_seq,
+	                      const ResponseOptions& opts) {
 		wire::MessageBuilder builder(helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()));
-		const wire::CommonHeader hdr = make_header(dest_id, prio, false);
+		const wire::CommonHeader hdr = make_header(dest_id, opts.prio, false);
 
+#if LICOM_ENABLE_SECURITY
+		TxSecurityContext sec_ctx{};
+		Status s = begin_tx_message(builder, hdr, dest_id, opts.key_id, sec_ctx);
+#else
 		Status s = builder.write_header(hdr);
+#endif
 		if (s == Status::Ok && ack_seq.has_value()) {
 			wire::AckSection ack{};
 			ack.nack = false;
@@ -324,6 +506,25 @@ namespace licom {
 			ack.seq = *ack_seq;
 			s = builder.write_section(ack);
 		}
+		if (s == Status::Ok) {
+			s = write_aux_data(builder, opts.aux_data);
+		}
+#if LICOM_ENABLE_TIMING
+		std::optional<std::uint32_t> ts = opts.timestamp_us;
+		if (!ts && opts.delivery_deadline) {
+			ts = now_us();
+		}
+		if (s == Status::Ok) {
+			s = write_timestamp(builder, ts);
+		}
+		if (s == Status::Ok) {
+			s = write_timing(builder, types::TimingType::delivery_deadline(),
+			                 opts.delivery_deadline);
+		}
+		if (s == Status::Ok) {
+			s = write_timing(builder, types::TimingType::validity(), opts.validity);
+		}
+#endif
 		if (s == Status::Ok) {
 			wire::ResponseSection resp{};
 			resp.srv = srv;
@@ -335,36 +536,75 @@ namespace licom {
 		if (s != Status::Ok) {
 			return s;
 		}
-		s = check_tx(s, builder.written().size(), dest_id);
+		helpers::Span<const std::uint8_t> datagram{};
+#if LICOM_ENABLE_SECURITY
+		s = finish_tx_message(builder, sec_ctx,
+		                      helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()),
+		                      datagram);
+		if (s != Status::Ok) {
+			return s;
+		}
+#else
+		datagram = builder.written();
+#endif
+		s = check_tx(s, datagram.size(), dest_id);
 		if (s != Status::Ok)
 			return s;
-		return transport_.send_unicast(dest_addr, builder.written(), prio);
+		return transport_.send_unicast(dest_addr, datagram, opts.prio);
 	}
 
 	Status Node::publish(types::TopicId topic, helpers::Span<const std::uint8_t> payload,
-	                     types::Priority prio) {
+	                     const PublishOptions& options) {
+		PublishOptions opts = options;
+#if LICOM_ENABLE_TIMING
+		if (!opts.timestamp_us && opts.delivery_deadline) {
+			opts.timestamp_us = now_us();
+		}
+#endif
 		auto send_pub_unicast = [&](types::NodeId dest_id,
 		                            const state::LinkAddress& addr) -> Status {
 			wire::MessageBuilder builder(
 				helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()));
-			const wire::CommonHeader hdr = make_header(dest_id, prio);
+			const wire::CommonHeader hdr = make_header(dest_id, opts.prio);
 			wire::PublishSection pub{};
 			pub.topic_id = topic;
 			pub.payload = payload;
 
+#if LICOM_ENABLE_SECURITY
+			TxSecurityContext sec_ctx{};
+			Status s = begin_tx_message(builder, hdr, dest_id, opts.key_id, sec_ctx);
+#else
 			Status s = builder.write_header(hdr);
+#endif
+			if (s == Status::Ok) {
+				s = write_aux_data(builder, opts.aux_data);
+			}
+#if LICOM_ENABLE_TIMING
+			if (s == Status::Ok) {
+				s = write_publish_timing(builder, opts);
+			}
+#endif
 			if (s == Status::Ok) {
 				s = builder.write_section(pub);
 			}
-			s = check_tx(s, builder.written().size(), dest_id);
+			helpers::Span<const std::uint8_t> datagram{};
+#if LICOM_ENABLE_SECURITY
 			if (s == Status::Ok) {
-				s = transport_.send_unicast(addr, builder.written(), prio);
+				s = finish_tx_message(builder, sec_ctx,
+				                      helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()),
+				                      datagram);
+			}
+#else
+			datagram = builder.written();
+#endif
+			s = check_tx(s, datagram.size(), dest_id);
+			if (s == Status::Ok) {
+				s = transport_.send_unicast(addr, datagram, opts.prio);
 			}
 			return s;
 		};
 
 #if LICOM_ENABLE_SUBSCRIBER_TRACKING
-		// If subscriber tracking is enabled and unicast published is preferred, send unicast.
 		if (cfg_.always_unicast_publish) {
 			Status last_status = Status::Ok;
 			state_.subscribers.for_each_subscriber(topic, [&](types::NodeId sub_id) {
@@ -380,7 +620,6 @@ namespace licom {
 			return last_status;
 		}
 
-		// If subscriber tracking is enabled and only one subscriber is registered, send unicast.
 		if (state_.subscribers.subscriber_count(topic) == 1u &&
 		    cfg_.allow_unicast_publish_to_single_subscriber) {
 			const types::NodeId sub_id = state_.subscribers.first_subscriber(topic);
@@ -390,40 +629,69 @@ namespace licom {
 			}
 		}
 #endif
-		// Otherwise use multicast/broadcast for the topic.
 		wire::MessageBuilder builder(helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()));
-		const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), prio);
+		const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), opts.prio);
 		wire::PublishSection pub{};
 		pub.topic_id = topic;
 		pub.payload = payload;
 
+#if LICOM_ENABLE_SECURITY
+		TxSecurityContext sec_ctx{};
+		Status status = begin_tx_message(builder, hdr, types::NodeId::broadcast(), opts.key_id,
+		                                 sec_ctx);
+#else
 		Status status = builder.write_header(hdr);
-		if (status != Status::Ok) {
-			return status;
+#endif
+		if (status == Status::Ok) {
+			status = write_aux_data(builder, opts.aux_data);
 		}
-		status = builder.write_section(pub);
+#if LICOM_ENABLE_TIMING
+		if (status == Status::Ok) {
+			status = write_publish_timing(builder, opts);
+		}
+#endif
+		if (status == Status::Ok) {
+			status = builder.write_section(pub);
+		}
 		if (status != Status::Ok) {
 			return status;
 		}
 
-		status = check_tx(status, builder.written().size(), types::NodeId::broadcast());
+		helpers::Span<const std::uint8_t> datagram{};
+#if LICOM_ENABLE_SECURITY
+		status = finish_tx_message(builder, sec_ctx,
+		                           helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()),
+		                           datagram);
+		if (status != Status::Ok) {
+			return status;
+		}
+#else
+		datagram = builder.written();
+#endif
+
+		status = check_tx(status, datagram.size(), types::NodeId::broadcast());
 		if (status != Status::Ok)
 			return status;
-		return transport_.send_topic(topic, builder.written(), prio);
+		return transport_.send_topic(topic, datagram, opts.prio);
 	}
 
 	Status Node::publish_multiple(helpers::Span<const types::PublishItem> items,
-	                              types::Priority prio) {
+	                              const PublishOptions& options) {
+		PublishOptions opts = options;
+#if LICOM_ENABLE_TIMING
+		if (!opts.timestamp_us && opts.delivery_deadline) {
+			opts.timestamp_us = now_us();
+		}
+#endif
 		if (items.empty()) {
 			return Status::BadValue;
 		}
 		Status last_status = Status::Ok;
 
 #if LICOM_ENABLE_SUBSCRIBER_TRACKING
-		// Unicast was asked for, so route each topic separately (unbatched).
 		if (cfg_.always_unicast_publish) {
 			for (std::size_t i = 0u; i < items.size(); ++i) {
-				const Status s = publish(items[i].topic, items[i].payload, prio);
+				const Status s = publish(items[i].topic, items[i].payload, opts);
 				if (s != Status::Ok) {
 					last_status = s;
 				}
@@ -433,20 +701,62 @@ namespace licom {
 #endif
 
 		constexpr std::size_t kPublishOverhead = 5u;
+		constexpr std::size_t kExtOverhead = 4u;
+		std::size_t mod_size = opts.aux_data.empty() ? 0u : (kExtOverhead + opts.aux_data.size());
+#if LICOM_ENABLE_TIMING
+		constexpr std::size_t kTimingSize = 5u;
+		mod_size += kTimingSize * (static_cast<std::size_t>(opts.timestamp_us.has_value()) +
+		                           static_cast<std::size_t>(opts.delivery_deadline.has_value()) +
+		                           static_cast<std::size_t>(opts.update_deadline.has_value()) +
+		                           static_cast<std::size_t>(opts.validity.has_value()));
+#endif
 		const std::size_t cap = effective_tx_cap();
 		std::size_t idx = 0u;
 
 		while (idx < items.size()) {
-			wire::MessageBuilder builder(helpers::Span<std::uint8_t>(tx_buf_.data(), cap));
-			const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), prio);
+#if LICOM_ENABLE_SECURITY
+			TxSecurityContext sec_ctx{};
+			const Status prep = prepare_tx_security(types::NodeId::broadcast(), opts.key_id,
+			                                        sec_ctx);
+			if (prep != Status::Ok) {
+				return prep;
+			}
+			const std::size_t tag_len = sec_ctx.active ? sec_ctx.suite.tag_length() : 0u;
+			const std::size_t body_cap = (cap > tag_len) ? (cap - tag_len) : 0u;
+			wire::MessageBuilder builder(helpers::Span<std::uint8_t>(tx_buf_.data(), body_cap));
+			const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), opts.prio);
 			Status status = builder.write_header(hdr);
+			if (status == Status::Ok && sec_ctx.active) {
+				wire::SecuritySection sec{};
+				sec.suite = sec_ctx.suite;
+				sec.key_id = sec_ctx.key_id;
+				sec.crypto_seq = sec_ctx.crypto_seq;
+				status = builder.write_security(sec);
+			}
+#else
+			const std::size_t body_cap = cap;
+			wire::MessageBuilder builder(helpers::Span<std::uint8_t>(tx_buf_.data(), body_cap));
+			const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), opts.prio);
+			Status status = builder.write_header(hdr);
+#endif
 			if (status != Status::Ok) {
 				return status;
 			}
 
 			std::size_t sections_in_frame = 0u;
-			while (idx < items.size() &&
-			       builder.written().size() + kPublishOverhead + items[idx].payload.size() <= cap) {
+			while (idx < items.size() && builder.written().size() + mod_size + kPublishOverhead +
+			                                     items[idx].payload.size() <=
+			                                 body_cap) {
+				status = write_aux_data(builder, opts.aux_data);
+				if (status != Status::Ok) {
+					return status;
+				}
+#if LICOM_ENABLE_TIMING
+				status = write_publish_timing(builder, opts);
+				if (status != Status::Ok) {
+					return status;
+				}
+#endif
 				wire::PublishSection pub{};
 				pub.topic_id = items[idx].topic;
 				pub.payload = items[idx].payload;
@@ -458,13 +768,24 @@ namespace licom {
 				++idx;
 			}
 
-			if (sections_in_frame == 0u) { // this item can never fit: skip it
+			if (sections_in_frame == 0u) {
 				last_status = Status::BufferFull;
 				++idx;
 				continue;
 			}
 
-			status = transport_.send_broadcast(builder.written(), prio);
+			helpers::Span<const std::uint8_t> datagram{};
+#if LICOM_ENABLE_SECURITY
+			status = finish_tx_message(builder, sec_ctx,
+			                           helpers::Span<std::uint8_t>(tx_buf_.data(), cap),
+			                           datagram);
+			if (status != Status::Ok) {
+				return status;
+			}
+#else
+			datagram = builder.written();
+#endif
+			status = transport_.send_broadcast(datagram, opts.prio);
 			if (status != Status::Ok) {
 				last_status = status;
 			}
@@ -472,7 +793,7 @@ namespace licom {
 		return last_status;
 	}
 
-	Status Node::subscribe_topics(types::Priority prio) {
+	Status Node::subscribe_topics(const ControlOptions& opts) {
 		if (topic_handlers_.empty()) {
 			return Status::BadValue;
 		}
@@ -484,7 +805,7 @@ namespace licom {
 			topics[i] = topic_handlers_[i].id;
 		}
 		return subscribe_multiple(
-			helpers::Span<const types::TopicId>(topics.data(), topic_handlers_.size()), prio);
+			helpers::Span<const types::TopicId>(topics.data(), topic_handlers_.size()), opts);
 	}
 
 	void Node::dispatch_publish(types::NodeId sender, const wire::PublishSection& pub,
@@ -492,19 +813,79 @@ namespace licom {
 		if (!state_.subscriptions.contains(pub.topic_id)) {
 			return;
 		}
-		for (std::size_t i = 0u; i < topic_handlers_.size(); ++i) {
-			const state::TopicEntry& entry = topic_handlers_[i];
-			if (entry.id == pub.topic_id && entry.handler != nullptr) {
-				entry.handler(pub.topic_id, sender, pub.payload, modifiers, entry.user_ctx);
-				return;
-			}
+		const state::TopicEntry* entry = find_topic_entry(pub.topic_id);
+
+		// Arm everything before any callback, so that unsubscribing from one clears it all.
+		bool local_missed = false;
+		if (entry != nullptr) {
+			local_missed = watch_local_deadline(*entry, sender);
+		}
+#if LICOM_ENABLE_TIMING
+		if (watch_update_deadline(sender, pub.topic_id, modifiers)) {
+			report_update_miss(pub.topic_id, sender);
+		}
+#endif
+		if (local_missed && entry->on_violation != nullptr) {
+			entry->on_violation(pub.topic_id, sender, state::DeadlineViolation::Local,
+			                    entry->user_ctx);
+		}
+
+		if (entry != nullptr && entry->handler != nullptr) {
+			entry->handler(pub.topic_id, sender, pub.payload, modifiers, entry->user_ctx);
+			return;
 		}
 		if (on_publish_ != nullptr) {
 			on_publish_(pub.topic_id, sender, pub.payload, modifiers, on_publish_ctx_);
 		}
 	}
 
-	Status Node::subscribe(types::TopicId topic, types::Priority prio) {
+	const state::TopicEntry* Node::find_topic_entry(types::TopicId topic) const {
+		for (std::size_t i = 0u; i < topic_handlers_.size(); ++i) {
+			if (topic_handlers_[i].id == topic) {
+				return &topic_handlers_[i];
+			}
+		}
+		return nullptr;
+	}
+
+	bool Node::watch_local_deadline(const state::TopicEntry& entry, types::NodeId sender) {
+		const auto i = static_cast<std::size_t>(&entry - &topic_handlers_[0]);
+		if (entry.local_deadline_ms == 0u || i >= local_watches_.size()) {
+			return false;
+		}
+		LocalWatch& w = local_watches_[i];
+		const std::uint32_t now_ms = rx_ms_;
+		const bool missed = w.armed && time_reached(now_ms, w.due_ms + 1u); // Before tick() saw it.
+		const std::uint32_t interval =
+			entry.local_deadline_ms > 0x7FFFFFFFu ? 0x7FFFFFFFu : entry.local_deadline_ms;
+		w = LocalWatch{ true, sender, now_ms + interval };
+		return missed;
+	}
+
+	void Node::expire_local_watches(std::uint32_t now_ms) {
+		for (std::size_t i = 0u; i < local_watches_.size() && i < topic_handlers_.size(); ++i) {
+			LocalWatch& w = local_watches_[i];
+			if (!w.armed || !time_reached(now_ms, w.due_ms + 1u)) {
+				continue;
+			}
+			w.armed = false; // Report once; the next sample re-arms.
+			const state::TopicEntry& entry = topic_handlers_[i];
+			if (entry.on_violation != nullptr) {
+				entry.on_violation(entry.id, w.sender, state::DeadlineViolation::Local,
+				                   entry.user_ctx);
+			}
+		}
+	}
+
+	void Node::clear_local_watch(types::TopicId topic) {
+		for (std::size_t i = 0u; i < local_watches_.size() && i < topic_handlers_.size(); ++i) {
+			if (topic_handlers_[i].id == topic) {
+				local_watches_[i].armed = false;
+			}
+		}
+	}
+
+	Status Node::subscribe(types::TopicId topic, const ControlOptions& opts) {
 		const bool was_subscribed = state_.subscriptions.contains(topic);
 
 		const Status sub_status = state_.subscriptions.insert(topic);
@@ -520,25 +901,45 @@ namespace licom {
 			return join_status;
 		}
 		wire::MessageBuilder builder(helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()));
-		const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), prio);
+		const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), opts.prio);
 		wire::SubscribeSection sub{};
 		sub.unsubscribe = false;
 		sub.topic_id = topic;
 
+#if LICOM_ENABLE_SECURITY
+		TxSecurityContext sec_ctx{};
+		Status status = begin_tx_message(builder, hdr, types::NodeId::broadcast(), opts.key_id,
+		                                 sec_ctx);
+#else
 		Status status = builder.write_header(hdr);
-		if (status != Status::Ok) {
-			return status;
+#endif
+		if (status == Status::Ok) {
+			status = write_aux_data(builder, opts.aux_data);
 		}
-		status = builder.write_section(sub);
+		if (status == Status::Ok) {
+			status = builder.write_section(sub);
+		}
 		if (status != Status::Ok) {
 			return status;
 		}
 
-		return transport_.send_broadcast(builder.written(), prio);
+		helpers::Span<const std::uint8_t> datagram{};
+#if LICOM_ENABLE_SECURITY
+		status = finish_tx_message(builder, sec_ctx,
+		                           helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()),
+		                           datagram);
+		if (status != Status::Ok) {
+			return status;
+		}
+#else
+		datagram = builder.written();
+#endif
+
+		return transport_.send_broadcast(datagram, opts.prio);
 	}
 
 	Status Node::subscribe_multiple(helpers::Span<const types::TopicId> topics,
-	                                types::Priority prio) {
+	                                const ControlOptions& opts) {
 		if (topics.empty()) {
 			return Status::BadValue;
 		}
@@ -570,15 +971,43 @@ namespace licom {
 			added[added_count++] = topic;
 		}
 
-		// Pack as many SUBSCRIBE sections per datagram as fit in tx_buf_.
 		std::size_t idx = 0u;
 		bool sent_any_frame = false;
-		while (idx < topics.size()) {
-			wire::MessageBuilder builder(
-				helpers::Span<std::uint8_t>(tx_buf_.data(), effective_tx_cap()));
-			const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), prio);
+		constexpr std::size_t kSubscribeSize = 3u;
+		constexpr std::size_t kExtOverhead = 4u;
+		const std::size_t mod_size =
+			opts.aux_data.empty() ? 0u : (kExtOverhead + opts.aux_data.size());
+		const std::size_t cap = effective_tx_cap();
 
+		while (idx < topics.size()) {
+#if LICOM_ENABLE_SECURITY
+			TxSecurityContext sec_ctx{};
+			const Status prep =
+				prepare_tx_security(types::NodeId::broadcast(), opts.key_id, sec_ctx);
+			if (prep != Status::Ok) {
+				if (!sent_any_frame) {
+					rollback();
+				}
+				return prep;
+			}
+			const std::size_t tag_len = sec_ctx.active ? sec_ctx.suite.tag_length() : 0u;
+			const std::size_t body_cap = (cap > tag_len) ? (cap - tag_len) : 0u;
+			wire::MessageBuilder builder(helpers::Span<std::uint8_t>(tx_buf_.data(), body_cap));
+			const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), opts.prio);
 			Status status = builder.write_header(hdr);
+			if (status == Status::Ok && sec_ctx.active) {
+				wire::SecuritySection sec{};
+				sec.suite = sec_ctx.suite;
+				sec.key_id = sec_ctx.key_id;
+				sec.crypto_seq = sec_ctx.crypto_seq;
+				status = builder.write_security(sec);
+			}
+#else
+			const std::size_t body_cap = cap;
+			wire::MessageBuilder builder(helpers::Span<std::uint8_t>(tx_buf_.data(), body_cap));
+			const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), opts.prio);
+			Status status = builder.write_header(hdr);
+#endif
 			if (status != Status::Ok) {
 				if (!sent_any_frame) {
 					rollback();
@@ -587,9 +1016,11 @@ namespace licom {
 			}
 
 			std::size_t sections_in_frame = 0u;
-			constexpr std::size_t kSubscribeSize = 3u;
-			const std::size_t cap = effective_tx_cap();
-			while (idx < topics.size() && builder.written().size() + kSubscribeSize <= cap) {
+			while (idx < topics.size() &&
+			       builder.written().size() + mod_size + kSubscribeSize <= body_cap) {
+				if (write_aux_data(builder, opts.aux_data) != Status::Ok) {
+					break;
+				}
 				wire::SubscribeSection sub{};
 				sub.unsubscribe = false;
 				sub.topic_id = topics[idx];
@@ -600,7 +1031,6 @@ namespace licom {
 				++idx;
 			}
 
-			// Single topic was larger than tx_buf_ (shouldn't happen normally, guard anyway).
 			if (sections_in_frame == 0u) {
 				if (!sent_any_frame) {
 					rollback();
@@ -608,7 +1038,22 @@ namespace licom {
 				return Status::BufferFull;
 			}
 
-			const Status tx_status = transport_.send_broadcast(builder.written(), prio);
+			helpers::Span<const std::uint8_t> datagram{};
+#if LICOM_ENABLE_SECURITY
+			status = finish_tx_message(builder, sec_ctx,
+			                           helpers::Span<std::uint8_t>(tx_buf_.data(), cap),
+			                           datagram);
+			if (status != Status::Ok) {
+				if (!sent_any_frame) {
+					rollback();
+				}
+				return status;
+			}
+#else
+			datagram = builder.written();
+#endif
+
+			const Status tx_status = transport_.send_broadcast(datagram, opts.prio);
 			if (tx_status != Status::Ok) {
 				if (!sent_any_frame) {
 					rollback();
@@ -621,50 +1066,102 @@ namespace licom {
 		return Status::Ok;
 	}
 
-	Status Node::unsubscribe(types::TopicId topic, types::Priority prio) {
+	Status Node::unsubscribe(types::TopicId topic, const ControlOptions& opts) {
 		wire::MessageBuilder builder(helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()));
-		const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), prio);
+		const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), opts.prio);
 		wire::SubscribeSection sub{};
 		sub.unsubscribe = true;
 		sub.topic_id = topic;
 
+#if LICOM_ENABLE_SECURITY
+		TxSecurityContext sec_ctx{};
+		Status status = begin_tx_message(builder, hdr, types::NodeId::broadcast(), opts.key_id,
+		                                 sec_ctx);
+#else
 		Status status = builder.write_header(hdr);
-		if (status != Status::Ok) {
-			return status;
+#endif
+		if (status == Status::Ok) {
+			status = write_aux_data(builder, opts.aux_data);
 		}
-		status = builder.write_section(sub);
+		if (status == Status::Ok) {
+			status = builder.write_section(sub);
+		}
 		if (status != Status::Ok) {
 			return status;
 		}
 
-		const Status tx_status = transport_.send_broadcast(builder.written(), prio);
+		helpers::Span<const std::uint8_t> datagram{};
+#if LICOM_ENABLE_SECURITY
+		status = finish_tx_message(builder, sec_ctx,
+		                           helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()),
+		                           datagram);
+		if (status != Status::Ok) {
+			return status;
+		}
+#else
+		datagram = builder.written();
+#endif
+
+		const Status tx_status = transport_.send_broadcast(datagram, opts.prio);
 		(void) transport_.leave_topic(topic);
 		(void) state_.subscriptions.remove(topic);
+		clear_local_watch(topic);
+#if LICOM_ENABLE_TIMING
+		clear_update_watches_for_topic(topic);
+#endif
 		return tx_status;
 	}
 
 	Status Node::unsubscribe_multiple(helpers::Span<const types::TopicId> topics,
-	                                  types::Priority prio) {
+	                                  const ControlOptions& opts) {
 		if (topics.empty()) {
 			return Status::BadValue;
 		}
 
 		std::size_t idx = 0u;
 		Status last_tx_status = Status::Ok;
-		while (idx < topics.size()) {
-			wire::MessageBuilder builder(
-				helpers::Span<std::uint8_t>(tx_buf_.data(), effective_tx_cap()));
-			const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), prio);
+		constexpr std::size_t kSubscribeSize = 3u;
+		constexpr std::size_t kExtOverhead = 4u;
+		const std::size_t mod_size =
+			opts.aux_data.empty() ? 0u : (kExtOverhead + opts.aux_data.size());
+		const std::size_t cap = effective_tx_cap();
 
+		while (idx < topics.size()) {
+#if LICOM_ENABLE_SECURITY
+			TxSecurityContext sec_ctx{};
+			const Status prep =
+				prepare_tx_security(types::NodeId::broadcast(), opts.key_id, sec_ctx);
+			if (prep != Status::Ok) {
+				return prep;
+			}
+			const std::size_t tag_len = sec_ctx.active ? sec_ctx.suite.tag_length() : 0u;
+			const std::size_t body_cap = (cap > tag_len) ? (cap - tag_len) : 0u;
+			wire::MessageBuilder builder(helpers::Span<std::uint8_t>(tx_buf_.data(), body_cap));
+			const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), opts.prio);
 			Status status = builder.write_header(hdr);
+			if (status == Status::Ok && sec_ctx.active) {
+				wire::SecuritySection sec{};
+				sec.suite = sec_ctx.suite;
+				sec.key_id = sec_ctx.key_id;
+				sec.crypto_seq = sec_ctx.crypto_seq;
+				status = builder.write_security(sec);
+			}
+#else
+			const std::size_t body_cap = cap;
+			wire::MessageBuilder builder(helpers::Span<std::uint8_t>(tx_buf_.data(), body_cap));
+			const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), opts.prio);
+			Status status = builder.write_header(hdr);
+#endif
 			if (status != Status::Ok) {
 				return status;
 			}
 
 			std::size_t sections_in_frame = 0u;
-			constexpr std::size_t kSubscribeSize = 3u;
-			const std::size_t cap = effective_tx_cap();
-			while (idx < topics.size() && builder.written().size() + kSubscribeSize <= cap) {
+			while (idx < topics.size() &&
+			       builder.written().size() + mod_size + kSubscribeSize <= body_cap) {
+				if (write_aux_data(builder, opts.aux_data) != Status::Ok) {
+					break;
+				}
 				wire::SubscribeSection sub{};
 				sub.unsubscribe = true;
 				sub.topic_id = topics[idx];
@@ -679,7 +1176,19 @@ namespace licom {
 				return Status::BufferFull;
 			}
 
-			const Status tx_status = transport_.send_broadcast(builder.written(), prio);
+			helpers::Span<const std::uint8_t> datagram{};
+#if LICOM_ENABLE_SECURITY
+			status = finish_tx_message(builder, sec_ctx,
+			                           helpers::Span<std::uint8_t>(tx_buf_.data(), cap),
+			                           datagram);
+			if (status != Status::Ok) {
+				return status;
+			}
+#else
+			datagram = builder.written();
+#endif
+
+			const Status tx_status = transport_.send_broadcast(datagram, opts.prio);
 			if (tx_status != Status::Ok) {
 				last_tx_status = tx_status;
 				break;
@@ -689,50 +1198,94 @@ namespace licom {
 		for (std::size_t i = 0u; i < topics.size(); ++i) {
 			(void) transport_.leave_topic(topics[i]);
 			(void) state_.subscriptions.remove(topics[i]);
+			clear_local_watch(topics[i]);
+#if LICOM_ENABLE_TIMING
+			clear_update_watches_for_topic(topics[i]);
+#endif
 		}
 
 		return last_tx_status;
 	}
 
-	Status Node::advertise(std::uint16_t ttl_s, types::Priority prio) {
+	Status Node::advertise(std::uint16_t ttl_s, const ControlOptions& opts) {
 		wire::MessageBuilder builder(helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()));
 
-		const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), prio);
+		const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), opts.prio);
 		wire::AdvertisementSection adv{};
 		adv.ttl_in_seconds = true;
 		adv.ttl = ttl_s;
 		adv.capabilities = state_.self_caps;
 		adv.payload = state_.self_hw_id.view();
 
+#if LICOM_ENABLE_SECURITY
+		TxSecurityContext sec_ctx{};
+		Status status = begin_tx_message(builder, hdr, types::NodeId::broadcast(), opts.key_id,
+		                                 sec_ctx);
+#else
 		Status status = builder.write_header(hdr);
-		if (status != Status::Ok) {
-			return status;
+#endif
+		if (status == Status::Ok) {
+			status = write_aux_data(builder, opts.aux_data);
 		}
-		status = builder.write_section(adv);
+		if (status == Status::Ok) {
+			status = builder.write_section(adv);
+		}
 		if (status != Status::Ok) {
 			return status;
 		}
 
-		return transport_.send_broadcast(builder.written(), prio);
+		helpers::Span<const std::uint8_t> datagram{};
+#if LICOM_ENABLE_SECURITY
+		status = finish_tx_message(builder, sec_ctx,
+		                           helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()),
+		                           datagram);
+		if (status != Status::Ok) {
+			return status;
+		}
+#else
+		datagram = builder.written();
+#endif
+
+		return transport_.send_broadcast(datagram, opts.prio);
 	}
 
-	Status Node::solicit(types::NodeId target_id, types::Priority prio) {
+	Status Node::solicit(types::NodeId target_id, const ControlOptions& opts) {
 		wire::MessageBuilder builder(helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()));
-		const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), prio);
+		const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), opts.prio);
 		wire::SolicitationSection sol{};
 		sol.probe = false;
 		sol.target_id = target_id;
 
+#if LICOM_ENABLE_SECURITY
+		TxSecurityContext sec_ctx{};
+		Status status = begin_tx_message(builder, hdr, types::NodeId::broadcast(), opts.key_id,
+		                                 sec_ctx);
+#else
 		Status status = builder.write_header(hdr);
-		if (status != Status::Ok) {
-			return status;
+#endif
+		if (status == Status::Ok) {
+			status = write_aux_data(builder, opts.aux_data);
 		}
-		status = builder.write_section(sol);
+		if (status == Status::Ok) {
+			status = builder.write_section(sol);
+		}
 		if (status != Status::Ok) {
 			return status;
 		}
 
-		return transport_.send_broadcast(builder.written(), prio);
+		helpers::Span<const std::uint8_t> datagram{};
+#if LICOM_ENABLE_SECURITY
+		status = finish_tx_message(builder, sec_ctx,
+		                           helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()),
+		                           datagram);
+		if (status != Status::Ok) {
+			return status;
+		}
+#else
+		datagram = builder.written();
+#endif
+
+		return transport_.send_broadcast(datagram, opts.prio);
 	}
 
 	Status Node::send_reliable_unicast(types::NodeId dest_id, const state::LinkAddress& dest_addr,
@@ -808,6 +1361,19 @@ namespace licom {
 			return;
 		}
 
+		[[maybe_unused]] const bool reliable = view.header.ack_requested &&
+		                                       !view.header.destination.is_broadcast() &&
+		                                       !view.header.sender.is_broadcast();
+
+#if LICOM_RX_QUEUE_SLOTS > 0
+		// A copy of a message still waiting is ignored: it must not be ACKed yet, because
+		// dispatch may still NACK it. Unassigned senders (0xFFFF) share sequence numbers.
+		if (!view.header.sender.is_broadcast() &&
+		    rx_queue_.contains(view.header.sender, view.header.sequence, view.header.epoch)) {
+			return;
+		}
+#endif
+
 		// 4. Epoch check & 5. Sequence duplicate window check for known peers.
 		state::PeerEntry* peer =
 			view.header.sender.is_broadcast() ? nullptr : state_.peers.find(view.header.sender);
@@ -820,12 +1386,22 @@ namespace licom {
 			if (action == state::EpochAction::Restarted) {
 				peer->reset_run_state(view.header.epoch);
 				peer_restarted = true;
+#if LICOM_RX_QUEUE_SLOTS > 0
+				rx_queue_.purge(view.header.sender); // Spec 6.4: state of the old run.
+#endif
 			}
 
 			const auto win_res = peer->dup_window.check(view.header.sequence);
 			if (win_res == state::WindowResult::Duplicate) {
 				if (view.header.ack_requested && !view.header.destination.is_broadcast() &&
 				    !view.header.sender.is_broadcast()) {
+#if LICOM_ENABLE_TIMING
+					if (was_timing_nacked(view.header)) {
+						send_nack(view.header.sender, src, view.header.sequence,
+						          types::NackReason::timing(), view.header.priority);
+						return;
+					}
+#endif
 					send_ack(view.header.sender, src, view.header.sequence, view.header.priority);
 				}
 				return;
@@ -836,79 +1412,114 @@ namespace licom {
 		}
 
 		// 6. Section validation in wire order; drop whole message and NACK unicast on error.
+		bool has_control = false;
+		bool has_other = false;
+		bool departure = false;
 		{
+			auto reject = [&](types::NackReason reason) {
+				if (!view.header.destination.is_broadcast() && !view.header.sender.is_broadcast()) {
+					send_nack(view.header.sender, src, view.header.sequence, reason,
+					          view.header.priority);
+				}
+			};
 			wire::SectionIterator it(view.sections);
 			wire::ParsedSection section{};
+			state::SectionModifiers scope{};
+#if LICOM_ENABLE_TIMING
 			bool dangling_timing = false;
+#endif
 			while (!it.done()) {
 				const Status sec_status = it.next(section);
 				if (sec_status != Status::Ok) {
-					if (!view.header.destination.is_broadcast() &&
-					    !view.header.sender.is_broadcast()) {
-						types::NackReason reason = types::to_nack_reason(sec_status);
-						if (reason == types::NackReason::unspecified()) {
-							reason = types::NackReason::malformed();
-						}
-						send_nack(view.header.sender, src, view.header.sequence, reason,
-						          view.header.priority);
+					types::NackReason reason = types::to_nack_reason(sec_status);
+					if (reason == types::NackReason::unspecified()) {
+						reason = types::NackReason::malformed();
 					}
+					reject(reason);
 					return;
 				}
 
 				if (section.type == wire::SectionType::Extension) {
 					const auto& ext = section.data.extension;
 					if (ext.critical && !helpers::is_extension_supported(ext.vend, ext.etype)) {
-						if (!view.header.destination.is_broadcast() &&
-						    !view.header.sender.is_broadcast()) {
-							send_nack(view.header.sender, src, view.header.sequence,
-							          types::NackReason::unsupported(), view.header.priority);
-						}
+						reject(types::NackReason::unsupported());
+						return;
+					}
+					// A critical modifier must not be silently dropped for lack of slots.
+					if (helpers::classify_extension(ext.vend, ext.etype) ==
+					        helpers::ExtensionKind::Modifier &&
+					    !scope.add_extension(ext) && ext.critical) {
+						reject(types::NackReason::no_resources());
 						return;
 					}
 				}
-
 				else if (section.type == wire::SectionType::Timing) {
-#if !LICOM_ENABLE_TIMING
-					if (view.header.ack_requested) {
-						if (!view.header.destination.is_broadcast() &&
-						    !view.header.sender.is_broadcast()) {
-							send_nack(view.header.sender, src, view.header.sequence,
-							          types::NackReason::unsupported(), view.header.priority);
-						}
+#if LICOM_ENABLE_TIMING
+					const auto& timing = section.data.timing;
+					if (timing.ttype.raw() > types::TimingType::validity().raw()) {
+						reject(types::NackReason::bad_value());
 						return;
 					}
-#else
+					scope.apply_timing(timing);
 					dangling_timing = true;
-					// TODO(Phase 4): Reject reserved timing types with NACK(BAD_VALUE).
-					// TODO(Phase 4): Validate DELIVERY_DEADLINE has TIMESTAMP, else MALFORMED.
+#else
+					if (view.header.ack_requested) {
+						reject(types::NackReason::unsupported());
+						return;
+					}
 #endif
 				}
 				else {
+#if LICOM_ENABLE_TIMING
 					dangling_timing = false;
+					if (scope.has_modifier(types::TimingType::delivery_deadline()) &&
+					    !scope.has_modifier(types::TimingType::timestamp())) {
+						reject(types::NackReason::malformed());
+						return;
+					}
+#endif
+					scope.reset();
+				}
+
+				switch (section.type) {
+					case wire::SectionType::Advertisement:
+						departure =
+							departure || (section.data.advertisement.ttl == 0u &&
+						                  section.data.advertisement.ver == kProtocolVersionMajor);
+						has_control = true;
+						break;
+					case wire::SectionType::Ack:
+					case wire::SectionType::Solicitation:
+						has_control = true;
+						break;
+					case wire::SectionType::Extension:
+					case wire::SectionType::Timing:
+						break;
+					default:
+						has_other = true;
+						break;
 				}
 			}
 
 #if LICOM_ENABLE_TIMING
 			if (dangling_timing) {
-				// TODO(Phase 4): Reject dangling TIMING modifier with NACK(MALFORMED).
-				(void) dangling_timing;
+				reject(types::NackReason::malformed());
+				return;
 			}
-#else
-			(void) dangling_timing;
 #endif
 		}
 
-		if (peer != nullptr) {
-			(void) peer->dup_window.accept(view.header.sequence);
-			if (peer->addr != src) {
-				peer->addr = src;
-			}
+		if (peer != nullptr && peer->addr != src) {
+			peer->addr = src;
 		}
 
 		const bool has_adv = sections_contain_advertisement(view.sections);
 		if (peer_restarted) {
 #if LICOM_ENABLE_SUBSCRIBER_TRACKING
 			state_.subscribers.remove_peer(view.header.sender);
+#endif
+#if LICOM_ENABLE_TIMING
+			clear_update_watches_for(view.header.sender);
 #endif
 			resubscribe_all(view.header.priority);
 			clear_inflight_for(view.header.sender);
@@ -925,7 +1536,104 @@ namespace licom {
 			                     view.header.priority);
 		}
 
+#if LICOM_RX_QUEUE_SLOTS > 0
+		// A departing peer's waiting messages are dispatched first, in arrival order, so that
+		// its last words are not lost and nothing runs for it after it has been removed.
+		if (departure && !view.header.sender.is_broadcast()) {
+			while (RxQueueType::Slot* queued = rx_queue_.take_oldest_from(view.header.sender)) {
+				dispatch_slot(*queued);
+			}
+		}
+		if (identity_state_ == IdentityState::Halted) {
+			return;
+		}
+
+		const bool immediate = kRxImmediateControl && has_control && !has_other;
+		if (!immediate && filling_ != nullptr) {
+			filling_->meta.sender = view.header.sender;
+			filling_->meta.seq = view.header.sequence;
+			filling_->meta.epoch = view.header.epoch;
+			if (!rx_queue_.commit(*filling_, view.header.priority.local_index(), reliable)) {
+				// Not marked as seen, so that a retransmission can still be accepted.
+				if (reliable) {
+					send_nack(view.header.sender, src, view.header.sequence,
+					          types::NackReason::no_resources(), view.header.priority);
+				}
+				return;
+			}
+			mark_seen(view.header);
+			return;
+		}
+#else
+		(void) has_control;
+		(void) has_other;
+		(void) departure;
+#endif
+
+		mark_seen(view.header);
+#if LICOM_RX_QUEUE_SLOTS > 0
+		if (filling_ != nullptr) {
+			dispatch_message(view, src, filling_->meta.rx_time_us, filling_->meta.rx_ms);
+		}
+#elif LICOM_ENABLE_TIMING
+		dispatch_message(view, src, now_us(), clock_.now_ms());
+#else
+		dispatch_message(view, src, 0u, clock_.now_ms());
+#endif
+	}
+
+	void Node::mark_seen(const wire::CommonHeader& header) {
+		// Looked up again: callbacks run since the first lookup may have changed the table.
+		state::PeerEntry* peer =
+			header.sender.is_broadcast() ? nullptr : state_.peers.find(header.sender);
+		if (peer != nullptr && peer->epoch == header.epoch) {
+			(void) peer->dup_window.accept(header.sequence);
+		}
+	}
+
+	void Node::dispatch_message(const wire::MessageView& view, const state::LinkAddress& src,
+	                            std::uint32_t rx_time_us, std::uint32_t rx_ms) {
+		rx_ms_ = rx_ms;
+		[[maybe_unused]] const bool reliable = view.header.ack_requested &&
+		                                       !view.header.destination.is_broadcast() &&
+		                                       !view.header.sender.is_broadcast();
+#if LICOM_ENABLE_TIMING
+		rx_time_us_ = rx_time_us;
+		delivery_us_ = now_us();
+
+		// DELIVERY_DEADLINE covers the wait in the queue, so it is judged now.
+		bool late = false;
+		{
+			state::SectionModifiers scope{};
+			wire::SectionIterator scan(view.sections);
+			wire::ParsedSection scanned{};
+			while (!scan.done()) {
+				if (scan.next(scanned) != Status::Ok) {
+					return;
+				}
+				if (scanned.type == wire::SectionType::Timing) {
+					scope.apply_timing(scanned.data.timing);
+				}
+				else if (scanned.type != wire::SectionType::Extension) {
+					late = late || misses_delivery_deadline(scope);
+					scope.reset();
+				}
+			}
+		}
+#else
+		(void) rx_time_us;
+#endif
+
 		piggybacked_ack_sent_ = false;
+#if LICOM_ENABLE_TIMING
+		// NACK before dispatching the earlier sections, so that none of them can ACK the message.
+		if (late && reliable) {
+			remember_timing_nack(view.header);
+			send_nack(view.header.sender, src, view.header.sequence, types::NackReason::timing(),
+			          view.header.priority);
+			piggybacked_ack_sent_ = true; // Suppresses every ACK for this message.
+		}
+#endif
 		state::SectionModifiers pending{};
 		wire::SectionIterator it(view.sections);
 		wire::ParsedSection section{};
@@ -951,10 +1659,19 @@ namespace licom {
 			}
 			if (section.type == wire::SectionType::Timing) {
 #if LICOM_ENABLE_TIMING
-				// TODO(Phase 4): pending.apply_timing(section.data.timing);
+				pending.apply_timing(section.data.timing);
 #endif
 				continue;
 			}
+#if LICOM_ENABLE_TIMING
+			// A late section drops itself and everything after it.
+			if (misses_delivery_deadline(pending)) {
+				break;
+			}
+			pending.clock_ = &clock_;
+			const std::optional<std::uint32_t> ts = pending.timestamp_us();
+			pending.validity_start_us_ = (ts && cfg_.clock_synchronized) ? *ts : rx_time_us_;
+#endif
 			handle_section(view.header, src, section, pending);
 			pending.reset();
 		}
@@ -1062,7 +1779,7 @@ namespace licom {
 
 		if (count > 0u) {
 			(void) subscribe_multiple(helpers::Span<const types::TopicId>(topics.data(), count),
-			                          prio);
+			                          ControlOptions{ prio });
 		}
 		/** Non-batched version
 		if (transport_.supports_multicast()) {
@@ -1102,6 +1819,9 @@ namespace licom {
 			if (state_.self_hw_id.empty() || peer_hw.empty()) {
 				identity_state_ = IdentityState::Halted;
 				state_.inflight.clear();
+#if LICOM_RX_QUEUE_SLOTS > 0
+				rx_queue_.clear();
+#endif
 				if (on_node_failure_ != nullptr) {
 					on_node_failure_(NodeFailure::IdCollision, on_node_failure_ctx_);
 				}
@@ -1113,6 +1833,9 @@ namespace licom {
 					if (static_assignment_) {
 						identity_state_ = IdentityState::Halted;
 						state_.inflight.clear();
+#if LICOM_RX_QUEUE_SLOTS > 0
+						rx_queue_.clear();
+#endif
 						if (on_node_failure_ != nullptr) {
 							on_node_failure_(NodeFailure::IdCollision, on_node_failure_ctx_);
 						}
@@ -1120,6 +1843,9 @@ namespace licom {
 					else {
 						state_.self_id = types::NodeId::solicitation();
 						state_.inflight.clear();
+#if LICOM_RX_QUEUE_SLOTS > 0
+						rx_queue_.clear();
+#endif
 						startup_adv_remaining_ = 0u;
 						ttl_refresh_armed_ = false;
 						pending_bcast_adv_reply_ = false;
@@ -1143,7 +1869,13 @@ namespace licom {
 		if (adv.ttl == 0u) {
 			if (state_.peers.remove(header.sender)) {
 				clear_inflight_for(header.sender);
+#if LICOM_RX_QUEUE_SLOTS > 0
+				rx_queue_.purge(header.sender);
+#endif
 				fail_requests_for(header.sender);
+#if LICOM_ENABLE_TIMING
+				clear_update_watches_for(header.sender);
+#endif
 #if LICOM_ENABLE_SUBSCRIBER_TRACKING
 				state_.subscribers.remove_peer(header.sender);
 #endif
@@ -1278,7 +2010,7 @@ namespace licom {
 			return;
 		}
 
-		if (match->ack_before_dispatch && header.ack_requested &&
+		if (match->ack_before_dispatch && header.ack_requested && !piggybacked_ack_sent_ &&
 		    !header.destination.is_broadcast() && !header.sender.is_broadcast()) {
 			send_ack(header.sender, src, header.sequence, header.priority);
 			piggybacked_ack_sent_ = true;
@@ -1297,16 +2029,24 @@ namespace licom {
 		++active_server_requests_;
 		std::array<std::uint8_t, LICOM_MAX_MESSAGE> resp_buf{};
 		std::size_t resp_len = 0u;
+		state::SectionModifiers handler_modifiers = modifiers;
+#if LICOM_ENABLE_TIMING
+		handler_modifiers.handler_start_us_ = now_us();
+#endif
 		types::ResponseStatus resp_status = match->handler(
 			header.sender, req.payload, helpers::Span<std::uint8_t>(resp_buf.data(), room),
-			resp_len, modifiers, match->user_ctx);
+			resp_len, handler_modifiers, match->user_ctx);
 		--active_server_requests_;
 		// Clamp if the user makes a mistake and returns a length larger than the buffer.
 		resp_len = std::min(resp_len, resp_buf.size());
 
+		// TODO: Pass modifiers from handler.
+		ResponseOptions resp_opts{};
+
+		resp_opts.prio = header.priority;
 		if (response(header.sender, src, req.srv, req.tx_id, resp_status,
 		             helpers::Span<const std::uint8_t>(resp_buf.data(), resp_len), piggyback,
-		             header.priority) == Status::Ok &&
+		             resp_opts) == Status::Ok &&
 		    piggyback.has_value()) {
 			piggybacked_ack_sent_ = true;
 		}
@@ -1362,10 +2102,24 @@ namespace licom {
 		sol.target_id = probe_candidate_;
 		sol.payload = state_.self_hw_id.view();
 
+		helpers::Span<const std::uint8_t> datagram{};
+#if LICOM_ENABLE_SECURITY
+		TxSecurityContext sec_ctx{};
+		if (begin_tx_message(builder, hdr, types::NodeId::broadcast(), std::nullopt, sec_ctx) !=
+		        Status::Ok ||
+		    builder.write_section(sol) != Status::Ok ||
+		    finish_tx_message(builder, sec_ctx,
+		                      helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()),
+		                      datagram) != Status::Ok) {
+			return;
+		}
+#else
 		if (builder.write_header(hdr) != Status::Ok || builder.write_section(sol) != Status::Ok) {
 			return;
 		}
-		(void) transport_.send_broadcast(builder.written(), types::Priority::default_value());
+		datagram = builder.written();
+#endif
+		(void) transport_.send_broadcast(datagram, types::Priority::default_value());
 	}
 
 	void Node::fail_request_by_seq(types::NodeId dest, types::SequenceNumber seq,
@@ -1403,6 +2157,7 @@ namespace licom {
 	}
 
 	void Node::leave_all_topics() {
+		local_watches_ = {};
 		std::array<types::TopicId, decltype(state_.subscriptions)::kCapacity> topics{};
 		std::size_t count = 0u;
 		state_.subscriptions.for_each([&](types::TopicId t) { topics[count++] = t; });
@@ -1422,14 +2177,27 @@ namespace licom {
 		adv.capabilities = state_.self_caps;
 		adv.payload = state_.self_hw_id.view();
 
+		helpers::Span<const std::uint8_t> datagram{};
+#if LICOM_ENABLE_SECURITY
+		TxSecurityContext sec_ctx{};
+		if (begin_tx_message(builder, hdr, dest_id, std::nullopt, sec_ctx) != Status::Ok ||
+		    builder.write_section(adv) != Status::Ok ||
+		    finish_tx_message(builder, sec_ctx,
+		                      helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()),
+		                      datagram) != Status::Ok) {
+			return;
+		}
+#else
 		if (builder.write_header(hdr) != Status::Ok || builder.write_section(adv) != Status::Ok) {
 			return;
 		}
+		datagram = builder.written();
+#endif
 		if (dest_addr != nullptr && !dest_id.is_broadcast()) {
-			(void) transport_.send_unicast(*dest_addr, builder.written(), prio);
+			(void) transport_.send_unicast(*dest_addr, datagram, prio);
 		}
 		else {
-			(void) transport_.send_broadcast(builder.written(), prio);
+			(void) transport_.send_broadcast(datagram, prio);
 		}
 	}
 
@@ -1444,14 +2212,27 @@ namespace licom {
 			sol.payload = state_.self_hw_id.view();
 		}
 
+		helpers::Span<const std::uint8_t> datagram{};
+#if LICOM_ENABLE_SECURITY
+		TxSecurityContext sec_ctx{};
+		if (begin_tx_message(builder, hdr, dest_id, std::nullopt, sec_ctx) != Status::Ok ||
+		    builder.write_section(sol) != Status::Ok ||
+		    finish_tx_message(builder, sec_ctx,
+		                      helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()),
+		                      datagram) != Status::Ok) {
+			return;
+		}
+#else
 		if (builder.write_header(hdr) != Status::Ok || builder.write_section(sol) != Status::Ok) {
 			return;
 		}
+		datagram = builder.written();
+#endif
 		if (dest_addr != nullptr && !dest_id.is_broadcast()) {
-			(void) transport_.send_unicast(*dest_addr, builder.written(), prio);
+			(void) transport_.send_unicast(*dest_addr, datagram, prio);
 		}
 		else {
-			(void) transport_.send_broadcast(builder.written(), prio);
+			(void) transport_.send_broadcast(datagram, prio);
 		}
 	}
 
@@ -1464,10 +2245,23 @@ namespace licom {
 		ack.reason = types::NackReason::unspecified();
 		ack.seq = ack_seq;
 
+		helpers::Span<const std::uint8_t> datagram{};
+#if LICOM_ENABLE_SECURITY
+		TxSecurityContext sec_ctx{};
+		if (begin_tx_message(builder, hdr, dest_id, std::nullopt, sec_ctx) != Status::Ok ||
+		    builder.write_section(ack) != Status::Ok ||
+		    finish_tx_message(builder, sec_ctx,
+		                      helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()),
+		                      datagram) != Status::Ok) {
+			return;
+		}
+#else
 		if (builder.write_header(hdr) != Status::Ok || builder.write_section(ack) != Status::Ok) {
 			return;
 		}
-		(void) transport_.send_unicast(dest_addr, builder.written(), prio);
+		datagram = builder.written();
+#endif
+		(void) transport_.send_unicast(dest_addr, datagram, prio);
 	}
 
 	void Node::send_nack(types::NodeId dest_id, const state::LinkAddress& dest_addr,
@@ -1480,10 +2274,23 @@ namespace licom {
 		nack.reason = reason;
 		nack.seq = ack_seq;
 
+		helpers::Span<const std::uint8_t> datagram{};
+#if LICOM_ENABLE_SECURITY
+		TxSecurityContext sec_ctx{};
+		if (begin_tx_message(builder, hdr, dest_id, std::nullopt, sec_ctx) != Status::Ok ||
+		    builder.write_section(nack) != Status::Ok ||
+		    finish_tx_message(builder, sec_ctx,
+		                      helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()),
+		                      datagram) != Status::Ok) {
+			return;
+		}
+#else
 		if (builder.write_header(hdr) != Status::Ok || builder.write_section(nack) != Status::Ok) {
 			return;
 		}
-		(void) transport_.send_unicast(dest_addr, builder.written(), prio);
+		datagram = builder.written();
+#endif
+		(void) transport_.send_unicast(dest_addr, datagram, prio);
 	}
 
 	wire::CommonHeader Node::make_header(types::NodeId dest, types::Priority prio,
@@ -1498,6 +2305,155 @@ namespace licom {
 		hdr.priority = prio;
 		return hdr;
 	}
+
+	Status Node::write_aux_data(wire::MessageBuilder& builder,
+	                            helpers::Span<const std::uint8_t> aux_data) const {
+		if (aux_data.empty()) {
+			return Status::Ok;
+		}
+		wire::ExtensionSection ext{};
+		ext.vend = types::VendorExtensionSet(0u);
+		ext.critical = false;
+		ext.etype = types::ExtensionType::aux_data();
+		ext.payload = aux_data;
+		return builder.write_section(ext);
+	}
+
+#if LICOM_ENABLE_TIMING
+	Status Node::write_timing(wire::MessageBuilder& builder, types::TimingType type,
+	                          const std::optional<types::Duration>& time) {
+		if (!time) {
+			return Status::Ok;
+		}
+		wire::TimingSection timing{};
+		timing.time_in_seconds = time->in_seconds;
+		timing.ttype = type;
+		timing.time = time->value;
+		return builder.write_section(timing);
+	}
+
+	Status Node::write_timestamp(wire::MessageBuilder& builder,
+	                             const std::optional<std::uint32_t>& timestamp_us) {
+		if (!timestamp_us) {
+			return Status::Ok;
+		}
+		return write_timing(builder, types::TimingType::timestamp(),
+		                    types::Duration::microseconds(*timestamp_us));
+	}
+
+	Status Node::write_publish_timing(wire::MessageBuilder& builder,
+	                                  const PublishOptions& opts) const {
+		Status s = write_timestamp(builder, opts.timestamp_us);
+		if (s == Status::Ok) {
+			s = write_timing(builder, types::TimingType::delivery_deadline(),
+			                 opts.delivery_deadline);
+		}
+		if (s == Status::Ok) {
+			s = write_timing(builder, types::TimingType::update_deadline(), opts.update_deadline);
+		}
+		if (s == Status::Ok) {
+			s = write_timing(builder, types::TimingType::validity(), opts.validity);
+		}
+		return s;
+	}
+
+	bool Node::misses_delivery_deadline(const state::SectionModifiers& mods) const {
+		const types::Duration* limit = mods.get_modifier(types::TimingType::delivery_deadline());
+		const std::optional<std::uint32_t> ts = mods.timestamp_us();
+		if (limit == nullptr || !ts) {
+			return false;
+		}
+		if (!cfg_.clock_synchronized) {
+			return true; // Cannot be evaluated.
+		}
+		// Judged when dispatch starts. Negative transit (clock skew) counts as on time.
+		const auto transit = static_cast<std::int32_t>(delivery_us_ - *ts);
+		return transit > 0 && static_cast<std::uint32_t>(transit) > limit->to_us();
+	}
+
+	void Node::remember_timing_nack(const wire::CommonHeader& header) {
+		timing_nacks_[next_timing_nack_] =
+			TimingNack{ true, header.sender, header.sequence, header.epoch };
+		next_timing_nack_ = (next_timing_nack_ + 1u) % timing_nacks_.size();
+	}
+
+	bool Node::was_timing_nacked(const wire::CommonHeader& header) const {
+		for (const TimingNack& n : timing_nacks_) {
+			if (n.used && n.sender == header.sender && n.seq == header.sequence &&
+			    n.epoch == header.epoch) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool Node::watch_update_deadline(types::NodeId sender, types::TopicId topic,
+	                                 const state::SectionModifiers& mods) {
+		const std::uint32_t now_ms = rx_ms_;
+		UpdateWatch* slot = nullptr;
+		bool missed = false;
+		for (UpdateWatch& w : update_watches_) {
+			if (w.armed && w.sender == sender && w.topic == topic) {
+				missed = time_reached(now_ms, w.due_ms + 1u); // Late, but before tick() saw it.
+				w.armed = false;
+				slot = &w;
+				break;
+			}
+			if (!w.armed && slot == nullptr) {
+				slot = &w;
+			}
+		}
+
+		const types::Duration* d = mods.get_modifier(types::TimingType::update_deadline());
+		if (d != nullptr && slot != nullptr) {
+			// Round up, and stay within the range time_reached() can compare.
+			std::uint64_t ms = (d->to_us() + 999u) / 1000u;
+			if (ms > 0x7FFFFFFFu) {
+				ms = 0x7FFFFFFFu;
+			}
+			*slot = UpdateWatch{ true, sender, topic, now_ms + static_cast<std::uint32_t>(ms) };
+		}
+
+		return missed;
+	}
+
+	void Node::report_update_miss(types::TopicId topic, types::NodeId sender) {
+		const state::TopicEntry* entry = find_topic_entry(topic);
+		if (entry != nullptr && entry->on_violation != nullptr) {
+			entry->on_violation(topic, sender, state::DeadlineViolation::Publisher,
+			                    entry->user_ctx);
+		}
+		else if (on_deadline_miss_ != nullptr) {
+			on_deadline_miss_(topic, sender, on_deadline_miss_ctx_);
+		}
+	}
+
+	void Node::expire_update_watches(std::uint32_t now_ms) {
+		for (UpdateWatch& w : update_watches_) {
+			if (!w.armed || !time_reached(now_ms, w.due_ms + 1u)) {
+				continue;
+			}
+			w.armed = false; // Report once; the next sample re-arms.
+			report_update_miss(w.topic, w.sender);
+		}
+	}
+
+	void Node::clear_update_watches_for(types::NodeId sender) {
+		for (UpdateWatch& w : update_watches_) {
+			if (w.sender == sender) {
+				w.armed = false;
+			}
+		}
+	}
+
+	void Node::clear_update_watches_for_topic(types::TopicId topic) {
+		for (UpdateWatch& w : update_watches_) {
+			if (w.topic == topic) {
+				w.armed = false;
+			}
+		}
+	}
+#endif
 
 	std::uint32_t Node::rand_range(std::uint32_t min_val, std::uint32_t max_val) {
 		if (max_val <= min_val) {
@@ -1570,4 +2526,276 @@ namespace licom {
 			return built; // BufferFull passes through
 		return (size <= effective_max_rx(dest)) ? Status::Ok : Status::TooLarge;
 	}
+
+#if LICOM_ENABLE_SECURITY
+	std::uint16_t Node::compiled_suites_mask() noexcept {
+		std::uint16_t mask = 0u;
+		if constexpr (kSuiteCrc32) {
+			mask |= static_cast<std::uint16_t>(1u << 1u);
+		}
+		if constexpr (kSuiteChaCha20Poly1305AuthOnly) {
+			mask |= static_cast<std::uint16_t>(1u << 2u);
+		}
+		if constexpr (kSuiteAes128GmacAuthOnly) {
+			mask |= static_cast<std::uint16_t>(1u << 3u);
+		}
+		if constexpr (kSuiteChaCha20Poly1305Aead) {
+			mask |= static_cast<std::uint16_t>(1u << 4u);
+		}
+		if constexpr (kSuiteAes128GcmAead) {
+			mask |= static_cast<std::uint16_t>(1u << 5u);
+		}
+		return mask;
+	}
+
+	bool Node::is_tx_suite_compatible(types::SecuritySuite suite, types::NodeId dest_id,
+	                                  const state::PeerEntry* peer,
+	                                  types::SecurityPolicy required_policy,
+	                                  std::optional<std::uint8_t> key_id_override,
+	                                  const interfaces::KeyMetadata* override_meta,
+	                                  std::uint8_t& out_key_id) const {
+		if (!suite.is_known()) {
+			return false;
+		}
+		const auto bit = static_cast<std::uint16_t>(1u << suite.raw());
+		if ((compiled_suites_mask() & bit) == 0u) {
+			return false;
+		}
+		if (static_cast<std::uint8_t>(suite.policy()) <
+		    static_cast<std::uint8_t>(required_policy)) {
+			return false;
+		}
+		if (state_.self_caps.suite_mask != 0u && !state_.self_caps.supports_suite(suite)) {
+			return false;
+		}
+		if (peer != nullptr && !peer->caps.supports_suite(suite)) {
+			return false;
+		}
+
+		if (suite == types::SecuritySuite::crc32_integrity()) {
+			if (key_id_override.has_value()) {
+				return false;
+			}
+			out_key_id = 0u;
+			return true;
+		}
+
+		if (crypto_ == nullptr || !crypto_->supports(suite) || key_store_ == nullptr) {
+			return false;
+		}
+		if (key_id_override.has_value()) {
+			if (override_meta == nullptr || !override_meta->allows(dest_id, suite, true)) {
+				return false;
+			}
+			out_key_id = *key_id_override;
+			return true;
+		}
+		return key_store_->select_tx_key(dest_id, suite, out_key_id) == Status::Ok;
+	}
+
+	Status Node::prepare_tx_security(types::NodeId dest_id,
+	                                   std::optional<std::uint8_t> key_id_override,
+	                                   TxSecurityContext& out_ctx) {
+		out_ctx = TxSecurityContext{};
+
+		const state::PeerEntry* peer =
+			dest_id.is_unicast() ? state_.peers.find(dest_id) : nullptr;
+		const types::SecurityPolicy self_sreq = state_.self_caps.sreq;
+		const types::SecurityPolicy peer_sreq =
+			(peer != nullptr) ? peer->caps.sreq : types::SecurityPolicy::None;
+		const types::SecurityPolicy required_policy =
+			(static_cast<std::uint8_t>(self_sreq) >= static_cast<std::uint8_t>(peer_sreq))
+				? self_sreq
+				: peer_sreq;
+
+		if (required_policy == types::SecurityPolicy::None && !key_id_override.has_value()) {
+			return Status::Ok;
+		}
+
+		interfaces::KeyMetadata override_meta{};
+		const interfaces::KeyMetadata* override_meta_ptr = nullptr;
+		if (key_id_override.has_value()) {
+			if (key_store_ == nullptr) {
+				return Status::Security;
+			}
+			std::array<std::uint8_t, interfaces::IKeyStore::kMaxKeyBytes> scratch{};
+			std::size_t key_len = 0u;
+			if (key_store_->find_key(*key_id_override,
+			                         helpers::Span<std::uint8_t>(scratch.data(), scratch.size()),
+			                         key_len, &override_meta) != Status::Ok) {
+				scratch.fill(0u);
+				return Status::Security;
+			}
+			scratch.fill(0u);
+			override_meta_ptr = &override_meta;
+		}
+
+		const types::SecuritySuite peer_spref =
+			(peer != nullptr) ? peer->caps.spref : types::SecuritySuite::null();
+		const types::SecuritySuite self_spref = state_.self_caps.spref;
+
+		types::SecuritySuite chosen_suite = types::SecuritySuite::null();
+		std::uint8_t chosen_key_id = 0u;
+
+		if (!peer_spref.is_null() &&
+		    is_tx_suite_compatible(peer_spref, dest_id, peer, required_policy, key_id_override,
+		                           override_meta_ptr, chosen_key_id)) {
+			chosen_suite = peer_spref;
+		}
+		else if (!self_spref.is_null() &&
+		         is_tx_suite_compatible(self_spref, dest_id, peer, required_policy, key_id_override,
+		                                override_meta_ptr, chosen_key_id)) {
+			chosen_suite = self_spref;
+		}
+		else {
+			const types::SecuritySuite target_spref =
+				!peer_spref.is_null() ? peer_spref : self_spref;
+			int best_score = 1000;
+			for (std::uint8_t raw = 1u; raw <= 5u; ++raw) {
+				const types::SecuritySuite cand(raw);
+				std::uint8_t cand_key = 0u;
+				if (!is_tx_suite_compatible(cand, dest_id, peer, required_policy, key_id_override,
+				                            override_meta_ptr, cand_key)) {
+					continue;
+				}
+				int score = static_cast<int>(raw);
+				if (!target_spref.is_null()) {
+					const int p_cand = static_cast<int>(cand.policy());
+					const int p_pref = static_cast<int>(target_spref.policy());
+					const int diff = (p_cand >= p_pref) ? (p_cand - p_pref) : (p_pref - p_cand);
+					score = diff * 16 + static_cast<int>(raw);
+				}
+				if (chosen_suite.is_null() || score < best_score) {
+					best_score = score;
+					chosen_suite = cand;
+					chosen_key_id = cand_key;
+				}
+			}
+		}
+
+		if (chosen_suite.is_null()) {
+			return Status::Security;
+		}
+
+		out_ctx.active = true;
+		out_ctx.suite = chosen_suite;
+		out_ctx.key_id = chosen_key_id;
+		out_ctx.dest_id = dest_id;
+		out_ctx.epoch = state_.self_epoch;
+		out_ctx.crypto_seq = (chosen_suite == types::SecuritySuite::crc32_integrity())
+		                         ? types::CryptoSequence(0u)
+		                         : state_.allocate_crypto_seq();
+		return Status::Ok;
+	}
+
+	Status Node::begin_tx_message(wire::MessageBuilder& builder, const wire::CommonHeader& hdr,
+	                              types::NodeId dest_id,
+	                              std::optional<std::uint8_t> key_id_override,
+	                              TxSecurityContext& out_ctx) {
+		const Status prep = prepare_tx_security(dest_id, key_id_override, out_ctx);
+		if (prep != Status::Ok) {
+			return prep;
+		}
+		Status s = builder.write_header(hdr);
+		if (s == Status::Ok && out_ctx.active) {
+			wire::SecuritySection sec{};
+			sec.suite = out_ctx.suite;
+			sec.key_id = out_ctx.key_id;
+			sec.crypto_seq = out_ctx.crypto_seq;
+			s = builder.write_security(sec);
+		}
+		return s;
+	}
+
+	Status Node::finish_tx_message(const wire::MessageBuilder& builder,
+	                               const TxSecurityContext& ctx, helpers::Span<std::uint8_t> buf,
+	                               helpers::Span<const std::uint8_t>& out_datagram) {
+		if (!builder.ok()) {
+			return Status::BufferFull;
+		}
+		const std::size_t written_len = builder.size();
+		if (!ctx.active) {
+			out_datagram = builder.written();
+			return Status::Ok;
+		}
+
+		const std::size_t tag_len = ctx.suite.tag_length();
+		if (written_len < helpers::kAadSize || written_len + tag_len > buf.size()) {
+			return Status::BufferFull;
+		}
+
+		const helpers::Span<const std::uint8_t> aad(buf.data(), helpers::kAadSize);
+		const helpers::Span<std::uint8_t> payload(buf.data() + helpers::kAadSize,
+		                                          written_len - helpers::kAadSize);
+		const helpers::Span<std::uint8_t> tag_out(buf.data() + written_len, tag_len);
+
+		Status s = Status::Ok;
+		if (ctx.suite == types::SecuritySuite::crc32_integrity()) {
+#if LICOM_ENABLE_SUITE_CRC32
+			s = security::write_crc32_tag(
+				aad, helpers::Span<const std::uint8_t>(payload.data(), payload.size()), tag_out);
+#else
+			s = Status::Unsupported;
+#endif
+		}
+		else {
+			if (crypto_ == nullptr) {
+				return Status::Security;
+			}
+			const auto nonce =
+				helpers::build_nonce96(state_.self_id, ctx.dest_id, ctx.epoch, ctx.crypto_seq);
+			s = crypto_->seal(ctx.suite, ctx.key_id,
+			                  helpers::Span<const std::uint8_t>(nonce.data(), nonce.size()), aad,
+			                  payload, tag_out);
+		}
+		if (s != Status::Ok) {
+			return s;
+		}
+
+		out_datagram = helpers::Span<const std::uint8_t>(buf.data(), written_len + tag_len);
+		return Status::Ok;
+	}
+
+	Status Node::reprotect_retransmit(state::InflightEntry& entry) {
+		const helpers::Span<const std::uint8_t> frame_const(entry.frame.data(), entry.frame_len);
+		wire::MessageView view{};
+		if (wire::MessageView::parse_with_suite_tag(frame_const, view) != Status::Ok) {
+			return Status::Security;
+		}
+		if (!view.has_security || view.security.suite == types::SecuritySuite::crc32_integrity()) {
+			return Status::Ok;
+		}
+		if (crypto_ == nullptr) {
+			return Status::Security;
+		}
+
+		const std::size_t tag_len = view.security.suite.tag_length();
+		const helpers::Span<std::uint8_t> payload_mut(entry.frame.data() + helpers::kAadSize,
+		                                              entry.frame_len - helpers::kAadSize - tag_len);
+		const helpers::Span<std::uint8_t> tag_mut(entry.frame.data() + entry.frame_len - tag_len,
+		                                          tag_len);
+		const helpers::Span<const std::uint8_t> aad(entry.frame.data(), helpers::kAadSize);
+
+		if (view.security.suite.is_aead()) {
+			const auto old_nonce =
+				helpers::build_nonce96(view.header.sender, view.header.destination,
+			                           view.header.epoch, view.security.crypto_seq);
+			const Status open_s = crypto_->open(
+				view.security.suite, view.security.key_id,
+				helpers::Span<const std::uint8_t>(old_nonce.data(), old_nonce.size()), aad,
+				payload_mut, helpers::Span<const std::uint8_t>(tag_mut.data(), tag_mut.size()));
+			if (open_s != Status::Ok) {
+				return open_s;
+			}
+		}
+
+		const types::CryptoSequence new_seq = state_.allocate_crypto_seq();
+		helpers::store_le32(entry.frame.data() + 10u, new_seq.raw());
+		const auto new_nonce = helpers::build_nonce96(view.header.sender, view.header.destination,
+		                                              view.header.epoch, new_seq);
+		return crypto_->seal(view.security.suite, view.security.key_id,
+		                     helpers::Span<const std::uint8_t>(new_nonce.data(), new_nonce.size()),
+		                     aad, payload_mut, tag_mut);
+	}
+#endif // LICOM_ENABLE_SECURITY
 } // namespace licom

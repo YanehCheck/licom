@@ -401,7 +401,7 @@ namespace licom::wire {
 
 	Status TimingSection::encode(Writer& out) const {
 		const std::uint8_t unit_bit = time_in_seconds ? kTimingUnitBit : 0u;
-		const std::uint8_t type_bits = static_cast<std::uint8_t>(ttype) & kTimingTypeMask;
+		const std::uint8_t type_bits = ttype.raw() & kTimingTypeMask;
 		const std::uint8_t header_byte =
 			static_cast<std::uint8_t>(TimingSection::kSectionTypeBits | unit_bit | type_bits);
 

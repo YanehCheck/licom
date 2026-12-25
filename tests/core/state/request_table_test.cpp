@@ -12,6 +12,7 @@ namespace {
 	using licom::helpers::Span;
 	using licom::state::RequestEntry;
 	using licom::state::RequestTable;
+	using licom::state::SectionModifiers;
 	using licom::types::ApplicationService;
 	using licom::types::NackReason;
 	using licom::types::NodeId;
@@ -20,7 +21,8 @@ namespace {
 	using licom::types::TransactionId;
 
 	void dummy_response(NodeId, ApplicationService, TransactionId, ResponseStatus,
-	                    Span<const std::uint8_t>, void*) {}
+	                    Span<const std::uint8_t>, const SectionModifiers& modifiers, void*) {
+	}
 
 	void dummy_failure(NodeId, ApplicationService, TransactionId, NackReason, void*) {}
 
