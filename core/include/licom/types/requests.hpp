@@ -45,8 +45,11 @@ namespace licom::types {
 		static constexpr ResponseStatus error() {
 			return ResponseStatus(1u);
 		}
-		static constexpr ResponseStatus timing_violation() {
+		static constexpr ResponseStatus bad_args() {
 			return ResponseStatus(2u);
+		}	
+		static constexpr ResponseStatus timing_violation() {
+			return ResponseStatus(3u);
 		}
 
 		constexpr bool is_ok() const {

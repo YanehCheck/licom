@@ -31,6 +31,8 @@ set(LICOM_MAX_REQUESTS               8    CACHE STRING "Max concurrent outgoing 
 set(LICOM_MAX_SERVER_CONCURRENCY     4    CACHE STRING "Max concurrent active server request handlers")
 set(LICOM_MAX_UPDATE_DEADLINES       8    CACHE STRING "Max tracked update deadlines")
 set(LICOM_MAX_EXTENSIONS_PER_SECTION 4    CACHE STRING "Max modifier extensions per section")
+set(LICOM_MAX_SECURITY_KEYS          16   CACHE STRING "Max security keys stored")
+set(LICOM_MAX_SECURITY_KEY_LENGTH    32   CACHE STRING "Max security key length (bytes)")
 
 # --- RX priority queue ------------------------------------------------
 set(LICOM_PRIORITY_LEVELS      8  CACHE STRING "Distinct priority levels: 1, 2, 4 or 8")
@@ -118,6 +120,8 @@ target_compile_definitions(licom_core PUBLIC
   LICOM_MAX_SERVER_CONCURRENCY=${LICOM_MAX_SERVER_CONCURRENCY}
   LICOM_MAX_UPDATE_DEADLINES=${LICOM_MAX_UPDATE_DEADLINES}
   LICOM_MAX_EXTENSIONS_PER_SECTION=${LICOM_MAX_EXTENSIONS_PER_SECTION}
+  LICOM_MAX_SECURITY_KEYS=${LICOM_MAX_SECURITY_KEYS}
+  LICOM_MAX_SECURITY_KEY_LENGTH=${LICOM_MAX_SECURITY_KEY_LENGTH}
   LICOM_RX_QUEUE_SLOTS=${LICOM_RX_QUEUE_SLOTS}
   LICOM_RX_EVICT_ON_FULL=$<BOOL:${LICOM_RX_EVICT_ON_FULL}>
   LICOM_RX_REALTIME_RESERVED=${LICOM_RX_REALTIME_RESERVED}

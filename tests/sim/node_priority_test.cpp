@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "licom/node.hpp"
+#include "licom/rx_tx_context.hpp"
 #include "licom/wire/message.hpp"
 #include "sim/sim_clock.hpp"
 #include "sim/sim_network.hpp"
@@ -36,8 +37,8 @@ namespace {
 		return cfg;
 	}
 
-	ResponseStatus echo(NodeId, Bytes payload, helpers::Span<std::uint8_t> out,
-	                    std::size_t& out_len, const state::SectionModifiers&, void*) {
+	ResponseStatus echo(Bytes payload, helpers::Span<std::uint8_t> out,
+	                    std::size_t& out_len, const RequestContext&) {
 		out_len = std::min(payload.size(), out.size());
 		std::copy_n(payload.begin(), out_len, out.begin());
 		return ResponseStatus::ok();
@@ -99,9 +100,8 @@ namespace {
 			          nullptr);
 		}
 
-		static void on_publish(TopicId, NodeId, Bytes payload, const state::SectionModifiers&,
-		                       void* ctx) {
-			auto* self = static_cast<NodePriority*>(ctx);
+		static void on_publish(Bytes payload, const PublishContext& ctx) {
+			auto* self = static_cast<NodePriority*>(ctx.user_ctx);
 			const int tag = payload.size() > 0u ? static_cast<int>(*payload.begin()) : 0;
 			self->log.push_back(tag);
 			if (self->on_delivery) {
@@ -250,7 +250,7 @@ TEST_F(NodePriority, RequestAndResponsePassThroughBothQueues) {
 	ASSERT_EQ(rx.advertise(60u), Status::Ok);
 	ASSERT_EQ(client.poll(), Status::Ok);
 	drain();
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(rx, DEFINE_ENDPOINT(1u, echo));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(rx, DEFINE_MESSAGE_ENDPOINT(1u, echo));
 	bool answered = false;
 	const auto on_response = [](NodeId, ApplicationService, TransactionId, ResponseStatus, Bytes,
 	                            const state::SectionModifiers&,
@@ -657,7 +657,7 @@ TEST_F(NodePriority, RetransmissionsGoOutInPriorityOrder) {
 			wire::MessageView view{};
 			EXPECT_EQ(wire::MessageView::parse_with_suite_tag(Bytes(buf.data(), len), view),
 			          Status::Ok);
-			out.push_back(view.header.priority.bits());
+			out.push_back(view.header.priority.raw());
 		}
 		return out;
 	};

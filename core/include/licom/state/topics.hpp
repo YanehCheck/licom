@@ -7,6 +7,7 @@
 #include "licom/state/modifiers.hpp"
 #include "licom/types/base.hpp"
 #include "licom/types/pubsub.hpp"
+#include "licom/rx_tx_context.hpp"
 
 namespace licom::state {
 
@@ -18,9 +19,8 @@ namespace licom::state {
 	 * @param user_ctx Optional user pointer from TopicEntry::user_ctx.
 	 * @param modifiers Control modifiers for the publish message.
 	 */
-	using TopicHandler = void (*)(types::TopicId topic, types::NodeId sender,
-	                              helpers::Span<const std::uint8_t> payload,
-	                              const state::SectionModifiers& modifiers, void* user_ctx);
+	using TopicHandler = void (*)(helpers::Span<const std::uint8_t> payload,
+	                              const PublishContext& ctx);
 
 	/** @brief Which deadline of a topic was violated. */
 	enum class DeadlineViolation : std::uint8_t {

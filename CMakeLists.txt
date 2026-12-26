@@ -10,6 +10,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(LICOM_BUILD_TESTS    "Build unit tests"            ${PROJECT_IS_TOP_LEVEL})
 option(LICOM_BUILD_PORTS    "Build host ports"            ${PROJECT_IS_TOP_LEVEL})
 option(LICOM_BUILD_EXAMPLES "Build examples"              ${PROJECT_IS_TOP_LEVEL})
+option(LICOM_BUILD_MBEDTLS_BACKEND "Build the Mbed TLS ICryptoBackend"    ON)
 option(LICOM_WERROR         "Treat warnings as errors"    ON)
 option(LICOM_ASAN           "AddressSanitizer"            OFF)
 option(LICOM_UBSAN          "UndefinedBehaviorSanitizer (GCC/Clang)" OFF)
@@ -25,6 +26,10 @@ if(LICOM_CLANG_TIDY)
 endif()
 
 add_subdirectory(core)
+
+if(LICOM_BUILD_MBEDTLS_BACKEND)
+  add_subdirectory(backends/mbedtls)
+endif()
 
 if(LICOM_BUILD_PORTS)
   if(WIN32)

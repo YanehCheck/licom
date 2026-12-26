@@ -16,6 +16,8 @@ licom_add_test(core_tests
   core/security/crc32_test.cpp
   core/security/key_store_test.cpp
 
+  core/services/rpc_test.cpp
+
   core/wire/capabilities_test.cpp
   core/wire/header_test.cpp
   core/wire/sections_test.cpp
@@ -38,7 +40,12 @@ licom_add_test(sim_tests
   sim/node_lifecycle_test.cpp
   sim/node_timing_test.cpp
   sim/node_priority_test.cpp
-  sim/node_security_tx_test.cpp
+  sim/node_security_test.cpp
 )
 
 target_include_directories(sim_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+if(LICOM_BUILD_MBEDTLS_BACKEND)
+  target_link_libraries(sim_tests PRIVATE licom_mbedtls)
+  target_compile_definitions(sim_tests PRIVATE LICOM_TEST_WITH_MBEDTLS=1)
+endif()

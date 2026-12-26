@@ -56,9 +56,6 @@ namespace licom::interfaces {
 	 */
 	class IKeyStore {
 	public:
-		/** @brief Maximum supported PSK length in bytes 256-bit for ChaCha20-Poly1305). */
-		inline static constexpr std::size_t kMaxKeyBytes = 32u;
-
 		virtual ~IKeyStore() = default;
 
 		/**

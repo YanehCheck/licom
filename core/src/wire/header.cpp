@@ -41,7 +41,7 @@ namespace licom::wire {
 		out.u16(sender.raw());
 		out.u16(sequence.raw());
 		out.u8(epoch.raw());
-		out.u8(static_cast<std::uint8_t>((ack_requested ? kAckBit : 0u) | priority.bits()));
+		out.u8(static_cast<std::uint8_t>((ack_requested ? kAckBit : 0u) | priority.raw()));
 		return out.ok() ? Status::Ok : Status::BufferFull;
 	}
 

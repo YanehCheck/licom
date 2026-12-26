@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "licom/node.hpp"
+#include "licom/rx_tx_context.hpp"
 #include "licom/state/endpoints.hpp"
 #include "licom/state/modifiers.hpp"
 #include "licom/types/base.hpp"
@@ -26,9 +27,8 @@ namespace {
 
 	using Bytes = helpers::Span<const std::uint8_t>;
 
-	ResponseStatus echo_handler(NodeId, Bytes payload, helpers::Span<std::uint8_t> out,
-	                            std::size_t& out_len, const state::SectionModifiers& modifiers,
-	                            void*) {
+	ResponseStatus echo_handler(Bytes payload, helpers::Span<std::uint8_t> out,
+	                            std::size_t& out_len, const RequestContext&) {
 		if (payload.size() > out.size()) {
 			out_len = 0u;
 			return ResponseStatus::error();
@@ -38,26 +38,24 @@ namespace {
 		return ResponseStatus::ok();
 	}
 
-	ResponseStatus error_handler(NodeId, Bytes, helpers::Span<std::uint8_t>, std::size_t& out_len,
-	                             const state::SectionModifiers& modifiers, void*) {
+	ResponseStatus error_handler(Bytes, helpers::Span<std::uint8_t>, std::size_t& out_len,
+	                             const RequestContext&) {
 		out_len = 0u;
 		return ResponseStatus::error();
 	}
 
 	std::size_t g_room = 0u; // output size last offered to fill_handler
 
-	ResponseStatus fill_handler(NodeId, Bytes, helpers::Span<std::uint8_t> out,
-	                            std::size_t& out_len, const state::SectionModifiers& modifiers,
-	                            void*) {
+	ResponseStatus fill_handler(Bytes, helpers::Span<std::uint8_t> out, std::size_t& out_len,
+	                            const RequestContext&) {
 		g_room = out.size();
 		std::fill(out.begin(), out.end(), std::uint8_t{ 0x5Au });
 		out_len = out.size();
 		return ResponseStatus::ok();
 	}
 
-	ResponseStatus overclaim_handler(NodeId, Bytes, helpers::Span<std::uint8_t> out,
-	                                 std::size_t& out_len, const state::SectionModifiers& modifiers,
-	                                 void*) {
+	ResponseStatus overclaim_handler(Bytes, helpers::Span<std::uint8_t> out, std::size_t& out_len,
+	                                 const RequestContext&) {
 		out_len = out.size() + 1u; // claims too much without writing out of bounds
 		return ResponseStatus::ok();
 	}
@@ -285,9 +283,8 @@ namespace {
 		}
 	};
 
-	ResponseStatus huge_claim_handler(NodeId, Bytes, helpers::Span<std::uint8_t>,
-	                                  std::size_t& out_len,
-	                                  const state::SectionModifiers& modifiers, void*) {
+	ResponseStatus huge_claim_handler(Bytes, helpers::Span<std::uint8_t>, std::size_t& out_len,
+	                                  const RequestContext&) {
 		out_len = LICOM_MAX_MESSAGE * 2u;
 		return ResponseStatus::ok();
 	}
@@ -296,7 +293,7 @@ namespace {
 
 TEST_F(NodeReqResp, EchoRoundTrip) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 	const std::array<std::uint8_t, 4u> data{ 0xDEu, 0xADu, 0xBEu, 0xEFu };
 
 	ASSERT_EQ(request(as_bytes(data)), Status::Ok);
@@ -308,7 +305,7 @@ TEST_F(NodeReqResp, EchoRoundTrip) {
 
 TEST_F(NodeReqResp, ZeroLengthPayloadRoundTrip) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 
 	ASSERT_EQ(request(Bytes{}), Status::Ok);
 	poll_both();
@@ -319,7 +316,7 @@ TEST_F(NodeReqResp, ZeroLengthPayloadRoundTrip) {
 
 TEST_F(NodeReqResp, ErrorResponseRoundTrip) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT(1u, error_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, error_handler));
 	const std::array<std::uint8_t, 2u> data{ 0x01u, 0x02u };
 
 	ASSERT_EQ(request(as_bytes(data)), Status::Ok);
@@ -342,7 +339,7 @@ TEST_F(NodeReqResp, TwoClientsSendToServerBothSucceed) {
 	ASSERT_EQ(client_b.advertise(60u), Status::Ok);
 	poll_both();
 	ASSERT_EQ(client_b.poll(), Status::Ok);
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 
 	const std::array<std::uint8_t, 3u> data_a{ 0xAAu, 0x01u, 0x02u };
 	const std::array<std::uint8_t, 3u> data_b{ 0xBBu, 0x03u, 0x04u };
@@ -424,7 +421,7 @@ TEST_F(NodeReqResp, ExceedClientMaxRequestsReturnsNoResources) {
 
 TEST_F(NodeReqResp, UnknownEndpointReturnsNotFoundNack) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 	const std::array<std::uint8_t, 1u> data{ 0x42u };
 
 	ASSERT_EQ(request(as_bytes(data), 99u), Status::Ok);
@@ -447,7 +444,7 @@ TEST_F(NodeReqResp, NoEndpointsRegisteredReturnsNotFoundNack) {
 
 TEST_F(NodeReqResp, PermanentNackDoesNotRetry) {
 	ASSERT_NO_FATAL_FAILURE(connect(1000u));
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 	const std::array<std::uint8_t, 2u> data{ 0x11u, 0x22u };
 
 	ASSERT_EQ(request(as_bytes(data), 99u), Status::Ok);
@@ -546,8 +543,7 @@ TEST_F(NodeReqResp, CustomPerRequestTimeoutOverridesDefault) {
 	ASSERT_NO_FATAL_FAILURE(connect_fake_server(10000u));
 	const std::array<std::uint8_t, 1u> data{ 0x99u };
 	ASSERT_EQ(client.request(server_id, EndpointId(1u), as_bytes(data), &RespCapture::on_response,
-	                         &RespCapture::on_failure, &cap, &sent_tx, RequestOptions{},
-	                         250u),
+	                         &RespCapture::on_failure, &cap, &sent_tx, RequestOptions{}, 250u),
 	          Status::Ok);
 
 	advance_and_tick(200u);
@@ -575,7 +571,7 @@ TEST_F(NodeReqResp, FullyDroppedRequestFailsOnMaxRetries) {
 
 TEST_F(NodeReqResp, DroppedRequestSucceedsOnThirdAttempt) {
 	ASSERT_NO_FATAL_FAILURE(connect(5000u));
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 	const std::array<std::uint8_t, 2u> data{ 0xBEu, 0xEFu };
 
 	net.drop_next(2u); // initial send and first retry
@@ -597,10 +593,9 @@ TEST_F(NodeReqResp, DroppedRequestSucceedsOnThirdAttempt) {
 TEST_F(NodeReqResp, DuplicateRequestRunsHandlerOnlyOnce) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	int call_count = 0;
-	auto counting_handler = [](NodeId, Bytes payload, helpers::Span<std::uint8_t> out,
-	                           std::size_t& out_len, const state::SectionModifiers& modifiers,
-	                           void* user_ctx) -> ResponseStatus {
-		++(*static_cast<int*>(user_ctx));
+	auto counting_handler = [](Bytes payload, helpers::Span<std::uint8_t> out,
+	                           std::size_t& out_len, const RequestContext& ctx) -> ResponseStatus {
+		++(*static_cast<int*>(ctx.user_ctx));
 		std::copy(payload.begin(), payload.end(), out.begin());
 		out_len = payload.size();
 		return ResponseStatus::ok();
@@ -622,7 +617,7 @@ TEST_F(NodeReqResp, DuplicateRequestRunsHandlerOnlyOnce) {
 
 TEST_F(NodeReqResp, DroppedResponseDuplicateRetryGetsAck) {
 	ASSERT_NO_FATAL_FAILURE(connect(500u));
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 	const std::array<std::uint8_t, 2u> data{ 0x55u, 0xAAu };
 	ASSERT_EQ(request(as_bytes(data)), Status::Ok);
 
@@ -689,7 +684,7 @@ TEST_F(NodeReqResp, ServerLeaveClearsPendingRequests) {
 
 TEST_F(NodeReqResp, DefaultEndpointPiggybacksAckAndResponse) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 	const std::array<std::uint8_t, 2u> data{ 0xAAu, 0xBBu };
 	ASSERT_EQ(request(as_bytes(data)), Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
@@ -726,7 +721,7 @@ TEST_F(NodeReqResp, SlowEndpointSendsSeparateAckBeforeResponse) {
 
 TEST_F(NodeReqResp, PiggybackedAckReducesResponseRoom) {
 	ASSERT_NO_FATAL_FAILURE(connect(2000u, 64u));
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT(1u, fill_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, fill_handler));
 	ASSERT_EQ(request(Bytes{}), Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 
@@ -755,7 +750,7 @@ TEST_F(NodeReqResp, SeparateAckLeavesMoreResponseRoom) {
 
 TEST_F(NodeReqResp, OverclaimedResponseLengthIsNotSent) {
 	ASSERT_NO_FATAL_FAILURE(connect(2000u, 64u));
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT(1u, overclaim_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, overclaim_handler));
 
 	ASSERT_EQ(request(Bytes{}), Status::Ok);
 	poll_both();
@@ -826,7 +821,7 @@ TEST_F(NodeReqResp, RequestFromLeaveCallbackIsRejected) {
 
 TEST_F(NodeReqResp, HugeClaimedResponseLengthIsContained) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT(1u, huge_claim_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, huge_claim_handler));
 
 	ASSERT_EQ(request(Bytes{}), Status::Ok);
 	poll_both();
@@ -837,7 +832,7 @@ TEST_F(NodeReqResp, HugeClaimedResponseLengthIsContained) {
 
 TEST_F(NodeReqResp, UnknownNonCriticalExtensionBeforeRequestIsSkipped) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 
 	auto hdr = header(client_id, server_id, 10u);
 	hdr.epoch = client.state().self_epoch;
@@ -869,9 +864,9 @@ TEST_F(NodeReqResp, UnknownNonCriticalExtensionBeforeRequestIsSkipped) {
 TEST_F(NodeReqResp, UnknownCriticalExtensionDropsAndNacksUnsupported) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	int calls = 0;
-	auto counting_handler = [](NodeId, Bytes, helpers::Span<std::uint8_t>, std::size_t& out_len,
-	                           const state::SectionModifiers&, void* ctx) -> ResponseStatus {
-		++(*static_cast<int*>(ctx));
+	auto counting_handler = [](Bytes, helpers::Span<std::uint8_t>, std::size_t& out_len,
+	                           const RequestContext& ctx) -> ResponseStatus {
+		++(*static_cast<int*>(ctx.user_ctx));
 		out_len = 0u;
 		return ResponseStatus::ok();
 	};
@@ -907,12 +902,12 @@ TEST_F(NodeReqResp, AuxDataModifierPassedToEndpointAndScoped) {
 		int call_count = 0;
 	} srv_cap;
 
-	auto aux_handler = [](NodeId, Bytes, helpers::Span<std::uint8_t>, std::size_t& out_len,
-	                      const state::SectionModifiers& modifiers, void* ctx) -> ResponseStatus {
-		auto* c = static_cast<Capture*>(ctx);
+	auto aux_handler = [](Bytes, helpers::Span<std::uint8_t>, std::size_t& out_len,
+	                      const RequestContext& ctx) -> ResponseStatus {
+		auto* c = static_cast<Capture*>(ctx.user_ctx);
 		++c->call_count;
-		if (modifiers.has_modifier(types::ExtensionType::aux_data())) {
-			const auto* span = modifiers.get_modifier(types::ExtensionType::aux_data());
+		if (ctx.modifiers.has_modifier(types::ExtensionType::aux_data())) {
+			const auto* span = ctx.modifiers.get_modifier(types::ExtensionType::aux_data());
 			if (span != nullptr) {
 				c->seen_aux.emplace_back(span->begin(), span->end());
 			}
@@ -1031,12 +1026,12 @@ TEST_F(NodeReqResp, RequestOptionsSendsPrioAndAuxData) {
 		std::vector<std::uint8_t> payload;
 	} srv_cap;
 
-	auto handler = [](NodeId, Bytes payload, helpers::Span<std::uint8_t>, std::size_t& out_len,
-	                  const state::SectionModifiers& modifiers, void* ctx) -> ResponseStatus {
-		auto* c = static_cast<Capture*>(ctx);
+	auto handler = [](Bytes payload, helpers::Span<std::uint8_t>, std::size_t& out_len,
+	                  const RequestContext& ctx) -> ResponseStatus {
+		auto* c = static_cast<Capture*>(ctx.user_ctx);
 		c->called = true;
 		c->payload.assign(payload.begin(), payload.end());
-		if (const auto* aux = modifiers.get_modifier(types::ExtensionType::aux_data());
+		if (const auto* aux = ctx.modifiers.get_modifier(types::ExtensionType::aux_data());
 		    aux != nullptr) {
 			c->aux.assign(aux->begin(), aux->end());
 		}

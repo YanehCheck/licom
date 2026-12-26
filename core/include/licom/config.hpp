@@ -94,6 +94,12 @@
 #ifndef LICOM_MAX_EXTENSIONS_PER_SECTION
 #define LICOM_MAX_EXTENSIONS_PER_SECTION 4
 #endif
+#ifndef LICOM_MAX_SECURITY_KEYS
+#define LICOM_MAX_SECURITY_KEYS 16
+#endif
+#ifndef LICOM_MAX_SECURITY_KEY_LENGTH
+#define LICOM_MAX_SECURITY_KEY_LENGTH 32
+#endif
 
 // ---- RX priority queue ----------------------------
 
@@ -156,6 +162,9 @@ namespace licom {
 	inline constexpr std::size_t kMaxRequests = LICOM_MAX_REQUESTS;
 	inline constexpr std::size_t kMaxServerConcurrency = LICOM_MAX_SERVER_CONCURRENCY;
 	inline constexpr std::size_t kMaxUpdateDeadlines = LICOM_MAX_UPDATE_DEADLINES;
+	inline constexpr std::size_t kMaxExtensionsPerSection = LICOM_MAX_EXTENSIONS_PER_SECTION;
+	inline constexpr std::size_t kMaxSecurityKeys = LICOM_MAX_SECURITY_KEYS;
+	inline constexpr std::size_t kMaxSecurityKeyLength = LICOM_MAX_SECURITY_KEY_LENGTH;
 
 	inline constexpr std::size_t kRxQueueSlots = LICOM_RX_QUEUE_SLOTS;
 	inline constexpr bool kRxEvictOnFull = LICOM_RX_EVICT_ON_FULL != 0;
@@ -176,7 +185,6 @@ namespace licom {
 	inline constexpr bool kLease = LICOM_ENABLE_LEASE != 0;
 	inline constexpr bool kOta = LICOM_ENABLE_OTA != 0;
 	inline constexpr unsigned kPriorityLevels = LICOM_PRIORITY_LEVELS;
-	inline constexpr unsigned kMaxExtensionsPerSection = LICOM_MAX_EXTENSIONS_PER_SECTION;
 
 	inline constexpr bool kSuiteCrc32 = LICOM_ENABLE_SUITE_CRC32 != 0;
 	inline constexpr bool kSuiteChaCha20Poly1305AuthOnly =

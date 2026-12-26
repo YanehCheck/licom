@@ -19,9 +19,9 @@
 #if LICOM_RX_QUEUE_SLOTS > 0
 #include "licom/state/rx_queue.hpp"
 #endif
+#include "licom/rx_tx_context.hpp"
 #include "licom/state/topics.hpp"
 #include "licom/status.hpp"
-#include "licom/tx_options.hpp"
 #include "licom/types/base.hpp"
 #include "licom/types/capabilities.hpp"
 #include "licom/types/priority.hpp"
@@ -30,22 +30,6 @@
 #include "licom/wire/message.hpp"
 
 namespace licom {
-
-	/** @brief Plain C-style callback for incoming PUBLISH sections. */
-	using PublishCallback = void (*)(types::TopicId topic, types::NodeId sender,
-	                                 helpers::Span<const std::uint8_t> payload,
-	                                 const state::SectionModifiers& modifiers, void* user_ctx);
-
-	/** @brief Optional observer invoked when a control section carries modifiers. */
-	using ControlModifierObserver = void (*)(wire::SectionType target_section, types::NodeId sender,
-	                                         const state::SectionModifiers& modifiers,
-	                                         void* user_ctx);
-
-	/** @brief Callback invoked when a reliable unicast message permanently fails or times out. */
-	using DeliveryFailureCallback = void (*)(types::NodeId dest, types::SequenceNumber seq,
-	                                         std::optional<types::NackReason> nack_reason,
-	                                         void* user_ctx);
-
 	/** @brief Peer lifecycle events emitted by Node. */
 	enum class PeerEvent : std::uint8_t {
 		Appeared = 0,  ///< A previously unknown peer was discovered.
@@ -53,6 +37,33 @@ namespace licom {
 		Left = 2,      ///< A peer gracefully departed (ADVERTISEMENT with ttl=0).
 		Timeout = 3,   ///< A peer's advertisement TTL expired without refresh.
 	};
+
+	/** @brief Node-level fatal or dynamic ID assignment failure reasons. */
+	enum class NodeFailure : std::uint8_t {
+		IdCollision = 0,        ///< Unresolvable static NodeId collision detected.
+		IdAssignmentFailed = 1, ///< Dynamic ID probing exhausted max_probe_attempts.
+	};
+
+	/** @brief Identity lifecycle state for a Node. */
+	enum class IdentityState : std::uint8_t {
+		Uninitialized = 0, ///< Before init() has succeeded.
+		Probing = 1,       ///< Actively probing a candidate dynamic NodeId.
+		ProbeBackoff = 2,  ///< Waiting between dynamic ID probe rounds.
+		Active = 3,        ///< Node has a valid NodeId and participates normally.
+		Halted = 4,        ///< Node has left or encountered a fatal failure.
+	};
+
+	/** @brief Plain C-style callback for incoming PUBLISH sections. */
+	using PublishCallback = void (*)(helpers::Span<const std::uint8_t> payload,
+	                                 const PublishContext& ctx);
+
+	/** @brief Optional observer invoked when a control section carries modifiers. */
+	using ControlModifierObserver = void (*)(const ControlContext& ctx);
+
+	/** @brief Callback invoked when a reliable unicast message permanently fails or times out. */
+	using DeliveryFailureCallback = void (*)(types::NodeId dest, types::SequenceNumber seq,
+	                                         std::optional<types::NackReason> nack_reason,
+	                                         void* user_ctx);
 
 	/** @brief Callback invoked when a peer appears, restarts, leaves, or times out. */
 	using PeerEventCallback = void (*)(types::NodeId peer_id, PeerEvent event, void* user_ctx);
@@ -66,23 +77,8 @@ namespace licom {
 	                                      void* user_ctx);
 #endif
 
-	/** @brief Node-level fatal or dynamic ID assignment failure reasons. */
-	enum class NodeFailure : std::uint8_t {
-		IdCollision = 0,        ///< Unresolvable static NodeId collision detected.
-		IdAssignmentFailed = 1, ///< Dynamic ID probing exhausted max_probe_attempts.
-	};
-
 	/** @brief Callback invoked on unresolvable ID collision or repeated probe failure. */
 	using NodeFailureCallback = void (*)(NodeFailure reason, void* user_ctx);
-
-	/** @brief Identity lifecycle state for a Node. */
-	enum class IdentityState : std::uint8_t {
-		Uninitialized = 0, ///< Before init() has succeeded.
-		Probing = 1,       ///< Actively probing a candidate dynamic NodeId.
-		ProbeBackoff = 2,  ///< Waiting between dynamic ID probe rounds.
-		Active = 3,        ///< Node has a valid NodeId and participates normally.
-		Halted = 4,        ///< Node has left or encountered a fatal failure.
-	};
 
 	/** @brief Runtime configuration for Node (all timing/policy constants overridable). */
 	struct NodeConfig {
@@ -119,9 +115,11 @@ namespace licom {
 		bool allow_unicast_publish_to_single_subscriber = true;
 #endif
 #if LICOM_ENABLE_SECURITY
-		/** @brief If true, unicast messages are secured using preffered suite if there are no security requirements. */
+		/** @brief If true, unicast messages are secured using preffered suite if there are no
+		 * security requirements. */
 		bool prefer_securing_unicast = true;
-		/** @brief If true, broadcast messages are secured using preffered suite if there are no security requirements. */
+		/** @brief If true, broadcast messages are secured using preffered suite if there are no
+		 * security requirements. */
 		bool prefer_securing_broadcast = true;
 #endif
 
@@ -432,8 +430,7 @@ namespace licom {
 	private:
 		// Incoming datagram & section dispatch
 		/** @brief Admission: checks and validates, then queues or dispatches. */
-		void handle_datagram(helpers::Span<const std::uint8_t> datagram,
-		                     const state::LinkAddress& src);
+		void handle_datagram(helpers::Span<std::uint8_t> datagram, const state::LinkAddress& src);
 		/** @brief Dispatches the sections of an admitted message and ACKs it. */
 		void dispatch_message(const wire::MessageView& view, const state::LinkAddress& src,
 		                      std::uint32_t rx_time_us, std::uint32_t rx_ms);
@@ -535,11 +532,37 @@ namespace licom {
 			types::CryptoSequence crypto_seq{};
 		};
 
+		struct CryptoReplaySlot {
+			bool used = false;
+			types::NodeId sender{};
+			std::uint8_t key_id = 0u;
+			types::RestartEpoch epoch{};
+			state::ReplayWindow<types::CryptoSequence> window{};
+		};
+
+		static constexpr std::size_t kMaxCryptoReplaySlots = kMaxPeers * 2u;
+
+		[[nodiscard]] CryptoReplaySlot*
+		find_crypto_replay(types::NodeId sender, std::uint8_t key_id, types::RestartEpoch epoch);
+		[[nodiscard]] CryptoReplaySlot* get_or_create_crypto_replay(types::NodeId sender,
+		                                                            std::uint8_t key_id,
+		                                                            types::RestartEpoch epoch);
+		void clear_crypto_replay_for(types::NodeId sender,
+		                             std::optional<types::RestartEpoch> keep_epoch = std::nullopt);
+		[[nodiscard]] bool is_rx_suite_supported(types::SecuritySuite suite) const noexcept;
+		[[nodiscard]] Status verify_rx_security(helpers::Span<std::uint8_t> datagram,
+		                                        const wire::MessageView& view,
+		                                        CryptoReplaySlot*& out_replay_slot);
+
+		std::array<CryptoReplaySlot, kMaxCryptoReplaySlots> crypto_replay_{};
+
 		[[nodiscard]] static std::uint16_t compiled_suites_mask() noexcept;
-		[[nodiscard]] bool is_tx_suite_compatible(
-			types::SecuritySuite suite, types::NodeId dest_id, const state::PeerEntry* peer,
-			types::SecurityPolicy required_policy, std::optional<std::uint8_t> key_id_override,
-			const interfaces::KeyMetadata* override_meta, std::uint8_t& out_key_id) const;
+		[[nodiscard]] bool is_tx_suite_compatible(types::SecuritySuite suite, types::NodeId dest_id,
+		                                          const state::PeerEntry* peer,
+		                                          types::SecurityPolicy required_policy,
+		                                          std::optional<std::uint8_t> key_id_override,
+		                                          const interfaces::KeyMetadata* override_meta,
+		                                          std::uint8_t& out_key_id) const;
 		[[nodiscard]] Status prepare_tx_security(types::NodeId dest_id,
 		                                         std::optional<std::uint8_t> key_id_override,
 		                                         TxSecurityContext& out_ctx);

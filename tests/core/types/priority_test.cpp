@@ -23,7 +23,7 @@ TEST(Priority, MappingIsCorrect) {
 	for (const Case& c : kCases) {
 		for (unsigned p = 0; p < 8; ++p) {
 			const auto priority = Priority::from_bits(static_cast<std::uint8_t>(p));
-			EXPECT_EQ(priority.effective(c.levels).bits(), c.effective[p])
+			EXPECT_EQ(priority.effective(c.levels).raw(), c.effective[p])
 				<< "levels=" << c.levels << " priority=" << p;
 			EXPECT_EQ(priority.local_index(c.levels), c.queue[p])
 				<< "levels=" << c.levels << " priority=" << p;
@@ -34,9 +34,9 @@ TEST(Priority, MappingIsCorrect) {
 TEST(Priority, EffectiveIsConfiguredAndNeverRaised) {
 	for (unsigned levels : { 1u, 2u, 4u, 8u }) {
 		for (unsigned p = 0; p < 8; ++p) {
-			const unsigned e = Priority::from_bits(static_cast<std::uint8_t>(p)).effective(levels).bits();
+			const unsigned e = Priority::from_bits(static_cast<std::uint8_t>(p)).effective(levels).raw();
 			EXPECT_NE((Priority::level_mask(levels) >> e) & 1u, 0u);
-			const unsigned lowest = Priority::lowest().effective(levels).bits();
+			const unsigned lowest = Priority::lowest().effective(levels).raw();
 			if (p >= lowest)
 				EXPECT_LE(e, p);
 		}

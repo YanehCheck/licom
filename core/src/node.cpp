@@ -47,8 +47,8 @@ namespace licom {
 	Node::Node(interfaces::ITransport& transport, interfaces::IClock& clock,
 	           interfaces::IStorage& storage, interfaces::IRandom& random,
 	           interfaces::ICryptoBackend* crypto, interfaces::IKeyStore* key_store)
-		: transport_(transport), clock_(clock), storage_(storage), random_(random),
-		  crypto_(crypto), key_store_(key_store) {}
+		: transport_(transport), clock_(clock), storage_(storage), random_(random), crypto_(crypto),
+		  key_store_(key_store) {}
 
 	Status Node::init(const NodeConfig& cfg) {
 		cfg_ = cfg;
@@ -70,6 +70,7 @@ namespace licom {
 #endif
 		state_.next_seq = types::SequenceNumber(0u);
 #if LICOM_ENABLE_SECURITY
+		crypto_replay_ = {};
 		if (crypto_ != nullptr || key_store_ != nullptr ||
 		    cfg.capabilities.sreq != types::SecurityPolicy::None ||
 		    cfg.capabilities.suite_mask != 0u) {
@@ -190,7 +191,7 @@ namespace licom {
 				return status;
 			}
 
-			handle_datagram(helpers::Span<const std::uint8_t>(rx_buf_.data(), rx_len), src);
+			handle_datagram(helpers::Span<std::uint8_t>(rx_buf_.data(), rx_len), src);
 		}
 #endif
 	}
@@ -249,8 +250,7 @@ namespace licom {
 			slot->meta.rx_time_us = now_us();
 #endif
 			filling_ = slot;
-			handle_datagram(helpers::Span<const std::uint8_t>(slot->data.data(), rx_len),
-			                slot->meta.src);
+			handle_datagram(helpers::Span<std::uint8_t>(slot->data.data(), rx_len), slot->meta.src);
 			filling_ = nullptr;
 			rx_queue_.discard(*slot); // No-op if it was queued.
 		}
@@ -268,13 +268,16 @@ namespace licom {
 	}
 #endif
 
-void Node::tick() {
+	void Node::tick() {
 		const std::uint32_t now_ms = clock_.now_ms();
 
 		(void) state_.peers.expire(now_ms, [this](const state::PeerEntry& expired) {
 			clear_inflight_for(expired.id);
 #if LICOM_RX_QUEUE_SLOTS > 0
 			rx_queue_.purge(expired.id);
+#endif
+#if LICOM_ENABLE_SECURITY
+			clear_crypto_replay_for(expired.id);
 #endif
 			notify_peer_event(expired.id, PeerEvent::Timeout);
 			fail_requests_for(expired.id);
@@ -351,10 +354,11 @@ void Node::tick() {
 		for (unsigned level = 8u; level-- > 0u;) {
 			for (std::size_t i = 0u; i < state::InflightTable::kCapacity; ++i) {
 				state::InflightEntry& entry = state_.inflight.at(i);
-				if (!entry.occupied || entry.prio.effective().bits() != level ||
+				if (!entry.occupied || entry.prio.effective().raw() != level ||
 				    !state::InflightTable::is_due(entry, now_ms)) {
 					continue;
 				}
+
 				if (entry.tx_count >= state::InflightTable::kMaxTransmissions) {
 					const types::NodeId dest = entry.dest;
 					const types::SequenceNumber seq = entry.seq;
@@ -365,12 +369,23 @@ void Node::tick() {
 					}
 					continue;
 				}
-				state::InflightTable::schedule_next_retry(entry, now_ms);
+
 #if LICOM_ENABLE_SECURITY
 				if (reprotect_retransmit(entry) != Status::Ok) {
+					const types::NodeId dest = entry.dest;
+					const types::SequenceNumber seq = entry.seq;
+					entry = state::InflightEntry{};
+					fail_request_by_seq(dest, seq, types::NackReason::security());
+					if (on_delivery_failure_ != nullptr) {
+						on_delivery_failure_(dest, seq, types::NackReason::security(),
+						                     on_delivery_failure_ctx_);
+					}
 					continue;
 				}
 #endif
+
+				state::InflightTable::schedule_next_retry(entry, now_ms);
+
 				(void) transport_.send_unicast(
 					entry.dest_addr,
 					helpers::Span<const std::uint8_t>(entry.frame.data(), entry.frame_len),
@@ -637,8 +652,8 @@ void Node::tick() {
 
 #if LICOM_ENABLE_SECURITY
 		TxSecurityContext sec_ctx{};
-		Status status = begin_tx_message(builder, hdr, types::NodeId::broadcast(), opts.key_id,
-		                                 sec_ctx);
+		Status status =
+			begin_tx_message(builder, hdr, types::NodeId::broadcast(), opts.key_id, sec_ctx);
 #else
 		Status status = builder.write_header(hdr);
 #endif
@@ -716,8 +731,8 @@ void Node::tick() {
 		while (idx < items.size()) {
 #if LICOM_ENABLE_SECURITY
 			TxSecurityContext sec_ctx{};
-			const Status prep = prepare_tx_security(types::NodeId::broadcast(), opts.key_id,
-			                                        sec_ctx);
+			const Status prep =
+				prepare_tx_security(types::NodeId::broadcast(), opts.key_id, sec_ctx);
 			if (prep != Status::Ok) {
 				return prep;
 			}
@@ -777,8 +792,7 @@ void Node::tick() {
 			helpers::Span<const std::uint8_t> datagram{};
 #if LICOM_ENABLE_SECURITY
 			status = finish_tx_message(builder, sec_ctx,
-			                           helpers::Span<std::uint8_t>(tx_buf_.data(), cap),
-			                           datagram);
+			                           helpers::Span<std::uint8_t>(tx_buf_.data(), cap), datagram);
 			if (status != Status::Ok) {
 				return status;
 			}
@@ -831,11 +845,13 @@ void Node::tick() {
 		}
 
 		if (entry != nullptr && entry->handler != nullptr) {
-			entry->handler(pub.topic_id, sender, pub.payload, modifiers, entry->user_ctx);
+			const PublishContext ctx{ pub.topic_id, sender, modifiers, entry->user_ctx };
+			entry->handler(pub.payload, ctx);
 			return;
 		}
 		if (on_publish_ != nullptr) {
-			on_publish_(pub.topic_id, sender, pub.payload, modifiers, on_publish_ctx_);
+			const PublishContext ctx{ pub.topic_id, sender, modifiers, on_publish_ctx_ };
+			on_publish_(pub.payload, ctx);
 		}
 	}
 
@@ -908,8 +924,8 @@ void Node::tick() {
 
 #if LICOM_ENABLE_SECURITY
 		TxSecurityContext sec_ctx{};
-		Status status = begin_tx_message(builder, hdr, types::NodeId::broadcast(), opts.key_id,
-		                                 sec_ctx);
+		Status status =
+			begin_tx_message(builder, hdr, types::NodeId::broadcast(), opts.key_id, sec_ctx);
 #else
 		Status status = builder.write_header(hdr);
 #endif
@@ -1041,8 +1057,7 @@ void Node::tick() {
 			helpers::Span<const std::uint8_t> datagram{};
 #if LICOM_ENABLE_SECURITY
 			status = finish_tx_message(builder, sec_ctx,
-			                           helpers::Span<std::uint8_t>(tx_buf_.data(), cap),
-			                           datagram);
+			                           helpers::Span<std::uint8_t>(tx_buf_.data(), cap), datagram);
 			if (status != Status::Ok) {
 				if (!sent_any_frame) {
 					rollback();
@@ -1075,8 +1090,8 @@ void Node::tick() {
 
 #if LICOM_ENABLE_SECURITY
 		TxSecurityContext sec_ctx{};
-		Status status = begin_tx_message(builder, hdr, types::NodeId::broadcast(), opts.key_id,
-		                                 sec_ctx);
+		Status status =
+			begin_tx_message(builder, hdr, types::NodeId::broadcast(), opts.key_id, sec_ctx);
 #else
 		Status status = builder.write_header(hdr);
 #endif
@@ -1179,8 +1194,7 @@ void Node::tick() {
 			helpers::Span<const std::uint8_t> datagram{};
 #if LICOM_ENABLE_SECURITY
 			status = finish_tx_message(builder, sec_ctx,
-			                           helpers::Span<std::uint8_t>(tx_buf_.data(), cap),
-			                           datagram);
+			                           helpers::Span<std::uint8_t>(tx_buf_.data(), cap), datagram);
 			if (status != Status::Ok) {
 				return status;
 			}
@@ -1219,8 +1233,8 @@ void Node::tick() {
 
 #if LICOM_ENABLE_SECURITY
 		TxSecurityContext sec_ctx{};
-		Status status = begin_tx_message(builder, hdr, types::NodeId::broadcast(), opts.key_id,
-		                                 sec_ctx);
+		Status status =
+			begin_tx_message(builder, hdr, types::NodeId::broadcast(), opts.key_id, sec_ctx);
 #else
 		Status status = builder.write_header(hdr);
 #endif
@@ -1258,8 +1272,8 @@ void Node::tick() {
 
 #if LICOM_ENABLE_SECURITY
 		TxSecurityContext sec_ctx{};
-		Status status = begin_tx_message(builder, hdr, types::NodeId::broadcast(), opts.key_id,
-		                                 sec_ctx);
+		Status status =
+			begin_tx_message(builder, hdr, types::NodeId::broadcast(), opts.key_id, sec_ctx);
 #else
 		Status status = builder.write_header(hdr);
 #endif
@@ -1312,7 +1326,7 @@ void Node::tick() {
 		return Status::Ok;
 	}
 
-	void Node::handle_datagram(helpers::Span<const std::uint8_t> datagram,
+	void Node::handle_datagram(helpers::Span<std::uint8_t> datagram,
 	                           const state::LinkAddress& src) {
 		if (identity_state_ == IdentityState::Halted) {
 			return;
@@ -1355,11 +1369,26 @@ void Node::tick() {
 			return;
 		}
 
-		// 3. (Phase 5 hook) Security policy + replay check + tag verify before touching peer/dup
-		// state.
-		if (view.has_security) {
+		// 3. Security policy + replay check + tag verify before touching peer/dup state.
+#if LICOM_ENABLE_SECURITY
+		CryptoReplaySlot* replay_slot = nullptr;
+		if (verify_rx_security(datagram, view, replay_slot) != Status::Ok) {
+			if (!view.header.destination.is_broadcast() && !view.header.sender.is_broadcast()) {
+				send_nack(view.header.sender, src, view.header.sequence,
+				          types::NackReason::security(), view.header.priority);
+			}
 			return;
 		}
+		(void) replay_slot;
+#else
+		if (view.has_security) {
+			if (!view.header.destination.is_broadcast() && !view.header.sender.is_broadcast()) {
+				send_nack(view.header.sender, src, view.header.sequence,
+				          types::NackReason::unsupported(), view.header.priority);
+			}
+			return;
+		}
+#endif
 
 		[[maybe_unused]] const bool reliable = view.header.ack_requested &&
 		                                       !view.header.destination.is_broadcast() &&
@@ -1387,7 +1416,10 @@ void Node::tick() {
 				peer->reset_run_state(view.header.epoch);
 				peer_restarted = true;
 #if LICOM_RX_QUEUE_SLOTS > 0
-				rx_queue_.purge(view.header.sender); // Spec 6.4: state of the old run.
+				rx_queue_.purge(view.header.sender);
+#endif
+#if LICOM_ENABLE_SECURITY
+				clear_crypto_replay_for(view.header.sender, view.header.epoch);
 #endif
 			}
 
@@ -1687,8 +1719,13 @@ void Node::tick() {
 	                          const state::SectionModifiers& modifiers) {
 		auto notify_control = [&]() {
 			if (modifiers.has_any() && on_control_modifiers_ != nullptr) {
-				on_control_modifiers_(section.type, header.sender, modifiers,
-				                      on_control_modifiers_ctx_);
+				const ControlContext ctx{
+					section.type,
+					header.sender,
+					modifiers,
+					on_control_modifiers_ctx_,
+				};
+				on_control_modifiers_(ctx);
 			}
 		};
 
@@ -1872,6 +1909,9 @@ void Node::tick() {
 #if LICOM_RX_QUEUE_SLOTS > 0
 				rx_queue_.purge(header.sender);
 #endif
+#if LICOM_ENABLE_SECURITY
+				clear_crypto_replay_for(header.sender);
+#endif
 				fail_requests_for(header.sender);
 #if LICOM_ENABLE_TIMING
 				clear_update_watches_for(header.sender);
@@ -2033,17 +2073,21 @@ void Node::tick() {
 #if LICOM_ENABLE_TIMING
 		handler_modifiers.handler_start_us_ = now_us();
 #endif
+		ResponseOptions resp_opts{};
+		resp_opts.prio = header.priority;
+
+		RequestContext ctx{
+			header.sender,
+			handler_modifiers,
+			resp_opts,
+			match->user_ctx,
+		};
 		types::ResponseStatus resp_status = match->handler(
-			header.sender, req.payload, helpers::Span<std::uint8_t>(resp_buf.data(), room),
-			resp_len, handler_modifiers, match->user_ctx);
+			req.payload, helpers::Span<std::uint8_t>(resp_buf.data(), room), resp_len, ctx);
 		--active_server_requests_;
 		// Clamp if the user makes a mistake and returns a length larger than the buffer.
 		resp_len = std::min(resp_len, resp_buf.size());
 
-		// TODO: Pass modifiers from handler.
-		ResponseOptions resp_opts{};
-
-		resp_opts.prio = header.priority;
 		if (response(header.sender, src, req.srv, req.tx_id, resp_status,
 		             helpers::Span<const std::uint8_t>(resp_buf.data(), resp_len), piggyback,
 		             resp_opts) == Status::Ok &&
@@ -2318,6 +2362,155 @@ void Node::tick() {
 		ext.payload = aux_data;
 		return builder.write_section(ext);
 	}
+
+#if LICOM_ENABLE_SECURITY
+
+	Node::CryptoReplaySlot* Node::find_crypto_replay(types::NodeId sender, std::uint8_t key_id,
+	                                                 types::RestartEpoch epoch) {
+		for (CryptoReplaySlot& slot : crypto_replay_) {
+			if (slot.used && slot.sender == sender && slot.key_id == key_id &&
+			    slot.epoch == epoch) {
+				return &slot;
+			}
+		}
+		return nullptr;
+	}
+
+	Node::CryptoReplaySlot* Node::get_or_create_crypto_replay(types::NodeId sender,
+	                                                          std::uint8_t key_id,
+	                                                          types::RestartEpoch epoch) {
+		if (CryptoReplaySlot* existing = find_crypto_replay(sender, key_id, epoch);
+		    existing != nullptr) {
+			return existing;
+		}
+		for (CryptoReplaySlot& slot : crypto_replay_) {
+			if (!slot.used) {
+				slot.used = true;
+				slot.sender = sender;
+				slot.key_id = key_id;
+				slot.epoch = epoch;
+				slot.window = {};
+				return &slot;
+			}
+		}
+		return nullptr;
+	}
+
+	void Node::clear_crypto_replay_for(types::NodeId sender,
+	                                   std::optional<types::RestartEpoch> keep_epoch) {
+		for (CryptoReplaySlot& slot : crypto_replay_) {
+			if (slot.used && slot.sender == sender &&
+			    (!keep_epoch.has_value() || slot.epoch != *keep_epoch)) {
+				slot = CryptoReplaySlot{};
+			}
+		}
+	}
+
+	bool Node::is_rx_suite_supported(types::SecuritySuite suite) const noexcept {
+		if (!suite.is_known()) {
+			return false;
+		}
+		const auto bit = static_cast<std::uint16_t>(1u << suite.raw());
+		if ((compiled_suites_mask() & bit) == 0u) {
+			return false;
+		}
+		if (state_.self_caps.suite_mask != 0u && !state_.self_caps.supports_suite(suite)) {
+			return false;
+		}
+		return true;
+	}
+
+	Status Node::verify_rx_security(helpers::Span<std::uint8_t> datagram,
+	                                const wire::MessageView& view,
+	                                CryptoReplaySlot*& out_replay_slot) {
+		out_replay_slot = nullptr;
+
+		// 1. Enforce local minimum security policy (sreq).
+		const types::SecurityPolicy incoming_policy =
+			view.has_security ? view.security.suite.policy() : types::SecurityPolicy::None;
+		if (static_cast<std::uint8_t>(incoming_policy) <
+		    static_cast<std::uint8_t>(state_.self_caps.sreq)) {
+			return Status::Security;
+		}
+
+		if (!view.has_security) {
+			return Status::Ok;
+		}
+
+		const types::SecuritySuite suite = view.security.suite;
+		if (!is_rx_suite_supported(suite)) {
+			return Status::Security;
+		}
+
+		// 2. CRC-32 integrity suite (no key, no crypto_seq replay window).
+		if (suite == types::SecuritySuite::crc32_integrity()) {
+#if LICOM_ENABLE_SUITE_CRC32
+			return security::verify_crc32_tag(view.aad, view.sections, view.tag) ? Status::Ok
+			                                                                     : Status::Security;
+#else
+			return Status::Security;
+#endif
+		}
+
+		// 3. Keyed suites (0x2..0x5): require backend, key store, and allow_rx permission.
+		if (crypto_ == nullptr || !crypto_->supports(suite) || key_store_ == nullptr) {
+			return Status::Security;
+		}
+
+		interfaces::KeyMetadata meta{};
+		std::array<std::uint8_t, kMaxSecurityKeyLength> scratch{};
+		std::size_t key_len = 0u;
+		const Status key_status = key_store_->find_key(
+			view.security.key_id, helpers::Span<std::uint8_t>(scratch.data(), scratch.size()),
+			key_len, &meta);
+		scratch.fill(0u);
+		if (key_status != Status::Ok ||
+		    !meta.allows(view.header.sender, suite, /*allow_tx=*/false)) {
+			return Status::Security;
+		}
+
+		// 4. Pre-check anti-replay window before crypto verification (do NOT advance yet).
+		if (!view.header.sender.is_broadcast()) {
+			CryptoReplaySlot* slot =
+				find_crypto_replay(view.header.sender, view.security.key_id, view.header.epoch);
+			if (slot != nullptr) {
+				const auto win_res = slot->window.check(view.security.crypto_seq);
+				if (win_res == state::WindowResult::Duplicate ||
+				    win_res == state::WindowResult::TooOld) {
+					return Status::Security;
+				}
+			}
+		}
+
+		// 5. Verify tag (and decrypt in place for AEAD).
+		const std::size_t tag_len = suite.tag_length();
+		if (datagram.size() < helpers::kAadSize + tag_len) {
+			return Status::Security;
+		}
+		const helpers::Span<std::uint8_t> payload_mut(
+			datagram.data() + helpers::kAadSize, datagram.size() - helpers::kAadSize - tag_len);
+		const auto nonce = helpers::build_nonce96(view.header.sender, view.header.destination,
+		                                          view.header.epoch, view.security.crypto_seq);
+		const Status open_status =
+			crypto_->open(suite, view.security.key_id,
+		                  helpers::Span<const std::uint8_t>(nonce.data(), nonce.size()), view.aad,
+		                  payload_mut, view.tag);
+		if (open_status != Status::Ok) {
+			return Status::Security;
+		}
+
+		// 6. Advance replay window only after verification succeeds.
+		if (!view.header.sender.is_broadcast()) {
+			CryptoReplaySlot* slot = get_or_create_crypto_replay(
+				view.header.sender, view.security.key_id, view.header.epoch);
+			if (slot != nullptr) {
+				(void) slot->window.accept(view.security.crypto_seq);
+				out_replay_slot = slot;
+			}
+		}
+		return Status::Ok;
+	}
+#endif
 
 #if LICOM_ENABLE_TIMING
 	Status Node::write_timing(wire::MessageBuilder& builder, types::TimingType type,
@@ -2594,12 +2787,11 @@ void Node::tick() {
 	}
 
 	Status Node::prepare_tx_security(types::NodeId dest_id,
-	                                   std::optional<std::uint8_t> key_id_override,
-	                                   TxSecurityContext& out_ctx) {
+	                                 std::optional<std::uint8_t> key_id_override,
+	                                 TxSecurityContext& out_ctx) {
 		out_ctx = TxSecurityContext{};
 
-		const state::PeerEntry* peer =
-			dest_id.is_unicast() ? state_.peers.find(dest_id) : nullptr;
+		const state::PeerEntry* peer = dest_id.is_unicast() ? state_.peers.find(dest_id) : nullptr;
 		const types::SecurityPolicy self_sreq = state_.self_caps.sreq;
 		const types::SecurityPolicy peer_sreq =
 			(peer != nullptr) ? peer->caps.sreq : types::SecurityPolicy::None;
@@ -2625,7 +2817,7 @@ void Node::tick() {
 			if (key_store_ == nullptr) {
 				return Status::Security;
 			}
-			std::array<std::uint8_t, interfaces::IKeyStore::kMaxKeyBytes> scratch{};
+			std::array<std::uint8_t, kMaxSecurityKeyLength> scratch{};
 			std::size_t key_len = 0u;
 			if (key_store_->find_key(*key_id_override,
 			                         helpers::Span<std::uint8_t>(scratch.data(), scratch.size()),
@@ -2681,7 +2873,8 @@ void Node::tick() {
 		}
 
 		if (chosen_suite.is_null()) {
-			// If we do not have to secure, but only just prefer securing, but cannot find a compatible suite, it is still okay.
+			// If we do not have to secure, but only just prefer securing, but cannot find a
+			// compatible suite, it is still okay.
 			return must_secure ? Status::Security : Status::Ok;
 		}
 
@@ -2778,8 +2971,8 @@ void Node::tick() {
 		}
 
 		const std::size_t tag_len = view.security.suite.tag_length();
-		const helpers::Span<std::uint8_t> payload_mut(entry.frame.data() + helpers::kAadSize,
-		                                              entry.frame_len - helpers::kAadSize - tag_len);
+		const helpers::Span<std::uint8_t> payload_mut(
+			entry.frame.data() + helpers::kAadSize, entry.frame_len - helpers::kAadSize - tag_len);
 		const helpers::Span<std::uint8_t> tag_mut(entry.frame.data() + entry.frame_len - tag_len,
 		                                          tag_len);
 		const helpers::Span<const std::uint8_t> aad(entry.frame.data(), helpers::kAadSize);

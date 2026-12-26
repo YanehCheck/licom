@@ -49,7 +49,7 @@ namespace licom::types {
 		/**
 		 * @brief Returns this priority as 3-bit wire value.
 		 */
-		constexpr std::uint8_t bits() const {
+		constexpr std::uint8_t raw() const {
 			return bits_;
 		}
 
@@ -96,7 +96,7 @@ namespace licom::types {
 		 */
 		constexpr unsigned local_index(unsigned levels) const {
 			const unsigned mask = level_mask(levels);
-			const unsigned effective_bits = effective(levels).bits();
+			const unsigned effective_bits = effective(levels).raw();
 
 			unsigned index = 0;
 			for (unsigned v = 0; v < effective_bits; ++v)

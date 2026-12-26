@@ -5,8 +5,11 @@
 
 #include "licom/config.hpp"
 #include "licom/helpers/span.hpp"
+#include "licom/state/modifiers.hpp"
+#include "licom/types/base.hpp"
 #include "licom/types/duration.hpp"
 #include "licom/types/priority.hpp"
+#include "licom/wire/message.hpp"
 
 namespace licom {
 
@@ -68,4 +71,27 @@ namespace licom {
 #endif
 	};
 
+	/** @brief Metadata passed to incoming PUBLISH handlers. */
+	struct PublishContext {
+		types::TopicId topic{};
+		types::NodeId sender{};
+		const state::SectionModifiers& modifiers;
+		void* user_ctx = nullptr;
+	};
+
+	/** @brief Metadata and reply options passed to incoming REQUEST handlers. */
+	struct RequestContext {
+		types::NodeId sender{};
+		const state::SectionModifiers& modifiers;
+		ResponseOptions& reply_opts; // Mutable so the handler can set prio/aux_data/timing/key_id
+		void* user_ctx = nullptr;
+	};
+
+	/** @brief Metadata passed to control-section modifier observers. */
+	struct ControlContext {
+		wire::SectionType target_section{};
+		types::NodeId sender{};
+		const state::SectionModifiers& modifiers;
+		void* user_ctx = nullptr;
+	};
 } // namespace licom
