@@ -275,6 +275,10 @@ validate entire SimpleArgs payload via `ArgsReader::validate()` before dispatch,
 - **`examples/`** and README usage section; verify `linux-gcc-debug`, `linux-clang-debug`, and
   `size-check` builds (including selective `LICOM_ENABLE_*=0` matrices).
 
+  ### Phase "Finish the low priority tasks"
+  - Add key rotation and expiry when crypto_seq wraps.
+  - Response handlers do not take SECURITY into account when calculating callback handler buffer room.
+
 ---
 
 ## 6. Spec Conflicts & Open Decisions

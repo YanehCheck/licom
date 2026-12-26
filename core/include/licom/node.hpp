@@ -118,6 +118,12 @@ namespace licom {
 		/** @brief If true and a topic has a single tracked subscriber, send PUBLISH as unicast. */
 		bool allow_unicast_publish_to_single_subscriber = true;
 #endif
+#if LICOM_ENABLE_SECURITY
+		/** @brief If true, unicast messages are secured using preffered suite if there are no security requirements. */
+		bool prefer_securing_unicast = true;
+		/** @brief If true, broadcast messages are secured using preffered suite if there are no security requirements. */
+		bool prefer_securing_broadcast = true;
+#endif
 
 #if LICOM_ENABLE_TIMING
 		/**

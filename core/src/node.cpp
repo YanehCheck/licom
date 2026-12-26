@@ -2022,7 +2022,7 @@ void Node::tick() {
 				: std::nullopt;
 
 		// common header 8, RESPONSE header 5, ACK 4
-		const std::size_t overhead = 8u + 5u + (piggyback.has_value() ? 4u : 0u);
+		std::size_t overhead = 8u + 5u + (piggyback.has_value() ? 4u : 0u);
 		const std::size_t limit = effective_max_rx(header.sender);
 		const std::size_t room = limit > overhead ? limit - overhead : 0u;
 
@@ -2608,7 +2608,14 @@ void Node::tick() {
 				? self_sreq
 				: peer_sreq;
 
-		if (required_policy == types::SecurityPolicy::None && !key_id_override.has_value()) {
+		const bool must_secure =
+			(required_policy != types::SecurityPolicy::None) || key_id_override.has_value();
+		const bool prefer_secure =
+			(dest_id.is_unicast() ? cfg_.prefer_securing_unicast
+		                          : cfg_.prefer_securing_broadcast) &&
+			((peer != nullptr && !peer->caps.spref.is_null()) || !state_.self_caps.spref.is_null());
+
+		if (!must_secure && !prefer_secure) {
 			return Status::Ok;
 		}
 
@@ -2674,7 +2681,8 @@ void Node::tick() {
 		}
 
 		if (chosen_suite.is_null()) {
-			return Status::Security;
+			// If we do not have to secure, but only just prefer securing, but cannot find a compatible suite, it is still okay.
+			return must_secure ? Status::Security : Status::Ok;
 		}
 
 		out_ctx.active = true;
