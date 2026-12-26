@@ -72,26 +72,23 @@ namespace {
 		uint32_t failures = 0u;
 		state::SectionModifiers modifiers{};
 
-		static void on_response(NodeId sender, ApplicationService srv, TransactionId tx_id,
-		                        ResponseStatus status, Bytes payload,
-		                        const state::SectionModifiers& modifiers, void* user_ctx) {
-			auto* self = static_cast<RespCapture*>(user_ctx);
+		static void on_response(ResponseStatus status, Bytes payload, const ResponseRxContext& ctx) {
+			auto* self = static_cast<RespCapture*>(ctx.user_ctx);
 			self->got_response = true;
-			self->peer = sender;
-			self->srv = srv;
-			self->tx_id = tx_id;
+			self->peer = ctx.sender;
+			self->srv = ctx.srv;
+			self->tx_id = ctx.tx_id;
 			self->status = status;
 			self->payload.assign(payload.begin(), payload.end());
-			self->modifiers = modifiers;
+			self->modifiers = ctx.modifiers;
 		}
 
-		static void on_failure(NodeId dest, ApplicationService srv, TransactionId tx_id,
-		                       NackReason reason, void* user_ctx) {
-			auto* self = static_cast<RespCapture*>(user_ctx);
+		static void on_failure(NackReason reason, const RequestFailureRxContext& ctx) {
+			auto* self = static_cast<RespCapture*>(ctx.user_ctx);
 			self->got_failure = true;
-			self->peer = dest;
-			self->srv = srv;
-			self->tx_id = tx_id;
+			self->peer = ctx.dest;
+			self->srv = ctx.srv;
+			self->tx_id = ctx.tx_id;
 			self->fail_reason = reason;
 			self->failures++;
 		}
@@ -156,9 +153,12 @@ namespace {
 		}
 
 		Status request(Bytes payload, std::uint16_t endpoint = 1u) {
+			RequestOptions opts{};
+			opts.user_ctx = &cap;
+			opts.out_tx_id = &sent_tx;
+
 			return client.request(server_id, EndpointId(endpoint), payload,
-			                      &RespCapture::on_response, &RespCapture::on_failure, &cap,
-			                      &sent_tx);
+			                      &RespCapture::on_response, &RespCapture::on_failure, opts);
 		}
 
 		void advance_and_tick(std::uint32_t ms) {
@@ -274,11 +274,13 @@ namespace {
 		int failures = 0;
 		Status retry_status = Status::Ok;
 
-		static void on_failure(NodeId, ApplicationService, TransactionId, NackReason, void* ctx) {
-			auto* self = static_cast<RetryCtx*>(ctx);
+		static void on_failure(NackReason reason, const RequestFailureRxContext& ctx) {
+			auto* self = static_cast<RetryCtx*>(ctx.user_ctx);
 			if (++self->failures == 1) {
+				RequestOptions opts{};
+				opts.user_ctx = self;
 				self->retry_status = self->node->request(self->server, EndpointId(1u), Bytes{},
-				                                         nullptr, &RetryCtx::on_failure, self);
+				                                         nullptr, &RetryCtx::on_failure, opts);
 			}
 		}
 	};
@@ -345,10 +347,13 @@ TEST_F(NodeReqResp, TwoClientsSendToServerBothSucceed) {
 	const std::array<std::uint8_t, 3u> data_b{ 0xBBu, 0x03u, 0x04u };
 	RespCapture cap_b;
 	TransactionId tx_b{};
+	RequestOptions opts_b{};
+	opts_b.user_ctx = &cap_b;
+	opts_b.out_tx_id = &tx_b;
 
 	ASSERT_EQ(request(as_bytes(data_a)), Status::Ok);
 	ASSERT_EQ(client_b.request(server_id, EndpointId(1u), as_bytes(data_b),
-	                           &RespCapture::on_response, &RespCapture::on_failure, &cap_b, &tx_b),
+	                           &RespCapture::on_response, &RespCapture::on_failure, opts_b),
 	          Status::Ok);
 	poll_both();
 	ASSERT_EQ(client_b.poll(), Status::Ok);
@@ -385,8 +390,11 @@ TEST_F(NodeReqResp, InvalidRequestArgumentsReturnBadValue) {
 
 	// Broadcast destination.
 	ASSERT_NO_FATAL_FAILURE(init_client());
+
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	EXPECT_EQ(client.request(NodeId::broadcast(), EndpointId(1u), as_bytes(data),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::BadValue);
 
 	// Halted node.
@@ -542,8 +550,12 @@ TEST_F(NodeReqResp, RequestTimeoutFiresUnspecifiedFailure) {
 TEST_F(NodeReqResp, CustomPerRequestTimeoutOverridesDefault) {
 	ASSERT_NO_FATAL_FAILURE(connect_fake_server(10000u));
 	const std::array<std::uint8_t, 1u> data{ 0x99u };
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
+	opts.out_tx_id = &sent_tx;
+	opts.timeout_ms = 250u;
 	ASSERT_EQ(client.request(server_id, EndpointId(1u), as_bytes(data), &RespCapture::on_response,
-	                         &RespCapture::on_failure, &cap, &sent_tx, RequestOptions{}, 250u),
+	                         &RespCapture::on_failure, opts),
 	          Status::Ok);
 
 	advance_and_tick(200u);
@@ -791,8 +803,10 @@ TEST_F(NodeReqResp, PeerTimeoutFailsPendingRequest) {
 TEST_F(NodeReqResp, RetryFromRestartCallbackSurvives) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	RetryCtx ctx{ &client, server_id };
+	RequestOptions opts{};
+	opts.user_ctx = &ctx;
 	ASSERT_EQ(
-		client.request(server_id, EndpointId(1u), Bytes{}, nullptr, &RetryCtx::on_failure, &ctx),
+		client.request(server_id, EndpointId(1u), Bytes{}, nullptr, &RetryCtx::on_failure, opts),
 		Status::Ok);
 
 	ASSERT_EQ(server.init(make_quiet_cfg(server_id)), Status::Ok);
@@ -808,8 +822,10 @@ TEST_F(NodeReqResp, RetryFromRestartCallbackSurvives) {
 TEST_F(NodeReqResp, RequestFromLeaveCallbackIsRejected) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	RetryCtx ctx{ &client, server_id };
+	RequestOptions opts{};
+	opts.user_ctx = &ctx;
 	ASSERT_EQ(
-		client.request(server_id, EndpointId(1u), Bytes{}, nullptr, &RetryCtx::on_failure, &ctx),
+		client.request(server_id, EndpointId(1u), Bytes{}, nullptr, &RetryCtx::on_failure, opts),
 		Status::Ok);
 
 	ASSERT_EQ(client.leave(), Status::Ok);
@@ -1047,9 +1063,11 @@ TEST_F(NodeReqResp, RequestOptionsSendsPrioAndAuxData) {
 	RequestOptions opts{};
 	opts.prio = Priority(5u);
 	opts.aux_data = as_bytes(aux_data);
+	opts.user_ctx = &cap;
+	opts.out_tx_id = &sent_tx;
 
 	ASSERT_EQ(client.request(server_id, EndpointId(1u), as_bytes(req_data),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap, &sent_tx,
+	                         &RespCapture::on_response, &RespCapture::on_failure,
 	                         opts),
 	          Status::Ok);
 	poll_both();

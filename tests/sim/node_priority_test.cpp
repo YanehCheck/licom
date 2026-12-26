@@ -252,11 +252,11 @@ TEST_F(NodePriority, RequestAndResponsePassThroughBothQueues) {
 	drain();
 	LICOM_DEFINE_MESSAGE_ENDPOINTS(rx, DEFINE_MESSAGE_ENDPOINT(1u, echo));
 	bool answered = false;
-	const auto on_response = [](NodeId, ApplicationService, TransactionId, ResponseStatus, Bytes,
-	                            const state::SectionModifiers&,
-	                            void* ctx) { *static_cast<bool*>(ctx) = true; };
-
-	ASSERT_EQ(client.request(rx_id, EndpointId(1u), Bytes{}, on_response, nullptr, &answered),
+	const auto on_response = [](ResponseStatus, Bytes,
+	                            const ResponseRxContext& ctx) { *static_cast<bool*>(ctx.user_ctx) = true; };
+	RequestOptions opts{};
+	opts.user_ctx = &answered;
+	ASSERT_EQ(client.request(rx_id, EndpointId(1u), Bytes{}, on_response, nullptr, opts),
 	          Status::Ok);
 	drain();
 	ASSERT_EQ(client.poll(), Status::Ok);
@@ -323,7 +323,9 @@ TEST_F(NodePriority, PollFromCallbackDoesNotRecurse) {
 
 TEST_F(NodePriority, AckOnlyMessageSkipsTheQueue) {
 	TransactionId tx{};
-	ASSERT_EQ(rx.request(peer_id, EndpointId(1u), Bytes{}, nullptr, nullptr, nullptr, &tx),
+	RequestOptions opts{};
+	opts.out_tx_id = &tx;
+	ASSERT_EQ(rx.request(peer_id, EndpointId(1u), Bytes{}, nullptr, nullptr, opts),
 	          Status::Ok);
 	const auto* req = rx.state().requests.find(peer_id, tx.raw());
 	ASSERT_NE(req, nullptr);
@@ -667,7 +669,7 @@ TEST_F(NodePriority, RetransmissionsGoOutInPriorityOrder) {
 		RequestOptions opts{};
 		opts.prio = Priority(static_cast<std::uint8_t>(prio));
 		ASSERT_EQ(
-			rx.request(peer_id, EndpointId(1u), Bytes{}, nullptr, nullptr, nullptr, nullptr, opts),
+			rx.request(peer_id, EndpointId(1u), Bytes{}, nullptr, nullptr, opts),
 			Status::Ok);
 	}
 	EXPECT_EQ(sent_priorities(), send_order); // First transmissions are immediate.

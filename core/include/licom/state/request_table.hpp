@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "licom/rx_tx_context.hpp"
 #include "licom/config.hpp"
 #include "licom/status.hpp"
 #include "licom/types/base.hpp"
@@ -14,14 +15,12 @@
 namespace licom::state {
 
 	/** @brief Plain C-style callback for incoming RESPONSE sections. */
-	using ResponseCallback = void (*)(types::NodeId sender, types::ApplicationService srv,
-	                                  types::TransactionId tx_id, types::ResponseStatus status,
-	                                  helpers::Span<const std::uint8_t> payload, const state::SectionModifiers& modifiers, void* user_ctx);
+	using ResponseCallback = void (*)(types::ResponseStatus status, helpers::Span<const std::uint8_t> payload,
+	                                  const ResponseRxContext& ctx);
 
 	/** @brief Callback invoked when an outgoing request times out (T_req) or is aborted. */
-	using RequestFailureCallback = void (*)(types::NodeId dest, types::ApplicationService srv,
-	                                        types::TransactionId tx_id,
-	                                        types::NackReason nack_reason, void* user_ctx);
+	using RequestFailureCallback = void (*)(types::NackReason nack_reason,
+	                                        const RequestFailureRxContext& ctx);
 
 	struct RequestEntry {
 		bool occupied = false;

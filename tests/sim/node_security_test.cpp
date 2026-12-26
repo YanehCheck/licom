@@ -12,6 +12,7 @@
 #include <set>
 #include <vector>
 
+#include "licom/helpers/nonce.hpp"
 #include "licom/interfaces/crypto.hpp"
 #include "licom/node.hpp"
 #include "licom/security/key_store.hpp"
@@ -22,7 +23,6 @@
 #include "sim/sim_network.hpp"
 #include "sim/sim_random.hpp"
 #include "sim/sim_storage.hpp"
-#include "licom/helpers/nonce.hpp"
 #if LICOM_ENABLE_SUITE_CRC32
 #include "licom/security/crc32.hpp"
 #endif
@@ -55,7 +55,8 @@ namespace {
 	inline constexpr std::uint8_t kSuiteChaChaAead = 4u;
 	inline constexpr std::uint8_t kSuiteAes128Gcm = 5u;
 
-	inline constexpr std::uint16_t kMaskCrc32 = static_cast<std::uint16_t>(1u << kSuiteCrc32Checksum);
+	inline constexpr std::uint16_t kMaskCrc32 =
+		static_cast<std::uint16_t>(1u << kSuiteCrc32Checksum);
 	inline constexpr std::uint16_t kMaskChaChaAuth =
 		static_cast<std::uint16_t>(1u << kSuiteChaChaAuthOnly);
 	inline constexpr std::uint16_t kMaskAesGmac =
@@ -263,18 +264,17 @@ namespace {
 		NackReason fail_reason{};
 		std::vector<std::uint8_t> payload;
 
-		static void on_response(NodeId, ApplicationService, TransactionId, ResponseStatus status,
-		                        Bytes payload, const state::SectionModifiers&, void* user_ctx) {
-			auto* self = static_cast<RespCapture*>(user_ctx);
+		static void on_response(ResponseStatus status,
+		                        Bytes payload, const ResponseRxContext& ctx) {
+			auto* self = static_cast<RespCapture*>(ctx.user_ctx);
 			self->got_response = true;
 			++self->responses;
 			self->status = status;
 			self->payload.assign(payload.begin(), payload.end());
 		}
 
-		static void on_failure(NodeId, ApplicationService, TransactionId, NackReason reason,
-		                       void* user_ctx) {
-			auto* self = static_cast<RespCapture*>(user_ctx);
+		static void on_failure(NackReason reason, const RequestFailureRxContext& ctx) {
+			auto* self = static_cast<RespCapture*>(ctx.user_ctx);
 			self->got_failure = true;
 			++self->failures;
 			self->fail_reason = reason;
@@ -425,8 +425,10 @@ namespace {
 			capture_next_frame(wire, false);
 
 			RespCapture cap;
+			RequestOptions opts{};
+			opts.user_ctx = &cap;
 			ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-			                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+			                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 			          Status::Ok);
 			clear_hook();
 
@@ -569,8 +571,10 @@ namespace {
 			capture_next_frame(captured, true);
 
 			RespCapture cap;
+			RequestOptions opts{};
+			opts.user_ctx = &cap;
 			ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-			                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+			                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 			          Status::Ok);
 			clear_hook();
 			ASSERT_FALSE(captured.empty());
@@ -613,8 +617,10 @@ TEST_F(NodeSecurity, Crc32RoundTrip) {
 	capture_next_frame(wire, false);
 
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	clear_hook();
 
@@ -801,8 +807,10 @@ TEST_F(NodeSecurity, CryptoSeqMonotonicAcrossRequests) {
 	for (std::uint8_t i = 0u; i < 6u; ++i) {
 		const std::array<std::uint8_t, 1u> data{ i };
 		RespCapture cap;
+		RequestOptions opts{};
+		opts.user_ctx = &cap;
 		ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(data),
-		                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+		                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 		          Status::Ok);
 		ASSERT_EQ(server.poll(), Status::Ok);
 		ASSERT_EQ(client.poll(), Status::Ok);
@@ -849,8 +857,10 @@ TEST_F(NodeSecurity, CryptoSeqRetransmitUsesFreshSequence) {
 	capture_next_frame(first_tx, true);
 
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	clear_hook();
 	ASSERT_FALSE(first_tx.empty());
@@ -899,8 +909,10 @@ TEST_F(NodeSecurity, ReplayExactDuplicateRejected) {
 	capture_next_frame(captured, false);
 
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	clear_hook();
 
@@ -946,8 +958,10 @@ TEST_F(NodeSecurity, ReplayOldFramesAfterLaterFramesRejected) {
 	std::vector<std::uint8_t> first_frame;
 	capture_next_frame(first_frame, false);
 	RespCapture c1;
+	RequestOptions opts{};
+	opts.user_ctx = &c1;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), Bytes{}, &RespCapture::on_response,
-	                         &RespCapture::on_failure, &c1),
+	                         &RespCapture::on_failure, opts),
 	          Status::Ok);
 	clear_hook();
 	ASSERT_EQ(server.poll(), Status::Ok);
@@ -955,8 +969,10 @@ TEST_F(NodeSecurity, ReplayOldFramesAfterLaterFramesRejected) {
 
 	for (int i = 0; i < 4; ++i) {
 		RespCapture c;
+		RequestOptions opts{};
+		opts.user_ctx = &c;
 		ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), Bytes{}, &RespCapture::on_response,
-		                         &RespCapture::on_failure, &c),
+		                         &RespCapture::on_failure, opts),
 		          Status::Ok);
 		ASSERT_EQ(server.poll(), Status::Ok);
 		ASSERT_EQ(client.poll(), Status::Ok);
@@ -1004,8 +1020,10 @@ TEST_F(NodeSecurity, ReplayOutOfOrderWithinWindowAccepted) {
 	std::array<RespCapture, 4u> caps{};
 	for (std::uint8_t i = 0u; i < 4u; ++i) {
 		const std::array<std::uint8_t, 1u> payload{ i };
+		RequestOptions opts{};
+		opts.user_ctx = &caps[i];
 		ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(payload),
-		                         &RespCapture::on_response, &RespCapture::on_failure, &caps[i]),
+		                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 		          Status::Ok);
 	}
 	clear_hook();
@@ -1066,8 +1084,10 @@ TEST_F(NodeSecurity, ReplayBeyondWindowRejected) {
 	std::vector<std::uint8_t> old_frame;
 	capture_next_frame(old_frame, true);
 	RespCapture dropped_cap;
+	RequestOptions opts{};
+	opts.user_ctx = &dropped_cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), Bytes{}, &RespCapture::on_response,
-	                         &RespCapture::on_failure, &dropped_cap),
+	                         &RespCapture::on_failure, opts),
 	          Status::Ok);
 	clear_hook();
 	ASSERT_FALSE(old_frame.empty());
@@ -1075,8 +1095,10 @@ TEST_F(NodeSecurity, ReplayBeyondWindowRejected) {
 	// Advance well past a 64-entry replay window.
 	for (int i = 0; i < 72; ++i) {
 		RespCapture c;
+		RequestOptions opts{};
+		opts.user_ctx = &c;
 		ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), Bytes{}, &RespCapture::on_response,
-		                         &RespCapture::on_failure, &c),
+		                         &RespCapture::on_failure, opts),
 		          Status::Ok);
 		ASSERT_EQ(server.poll(), Status::Ok);
 		ASSERT_EQ(client.poll(), Status::Ok);
@@ -1133,8 +1155,10 @@ TEST_F(NodeSecurity, ReplayWindowsIndependentPerSender) {
 	std::vector<std::uint8_t> frame_a;
 	capture_next_frame(frame_a, false);
 	RespCapture cap_a;
+	RequestOptions opts{};
+	opts.user_ctx = &cap_a;
 	ASSERT_EQ(client_a.request(NodeId(2u), EndpointId(1u), Bytes{}, &RespCapture::on_response,
-	                           &RespCapture::on_failure, &cap_a),
+	                           &RespCapture::on_failure, opts),
 	          Status::Ok);
 	clear_hook();
 	ASSERT_EQ(server.poll(), Status::Ok);
@@ -1142,8 +1166,10 @@ TEST_F(NodeSecurity, ReplayWindowsIndependentPerSender) {
 
 	// Client C also sends its very first crypto_seq and must be accepted.
 	RespCapture cap_c;
+	RequestOptions opts_c{};
+	opts_c.user_ctx = &cap_c;
 	ASSERT_EQ(client_c.request(NodeId(2u), EndpointId(1u), Bytes{}, &RespCapture::on_response,
-	                           &RespCapture::on_failure, &cap_c),
+	                           &RespCapture::on_failure, opts_c),
 	          Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 	ASSERT_EQ(client_c.poll(), Status::Ok);
@@ -1185,8 +1211,10 @@ TEST_F(NodeSecurity, ReplayPeerRestartKeepsNewEpochSlot) {
 	exchange_adv(client, server);
 
 	RespCapture c1;
+	RequestOptions opts{};
+	opts.user_ctx = &c1;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), Bytes{}, &RespCapture::on_response,
-	                         &RespCapture::on_failure, &c1),
+	                         &RespCapture::on_failure, opts),
 	          Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 	ASSERT_EQ(client.poll(), Status::Ok);
@@ -1200,8 +1228,10 @@ TEST_F(NodeSecurity, ReplayPeerRestartKeepsNewEpochSlot) {
 	std::vector<std::uint8_t> epoch2_frame;
 	capture_next_frame(epoch2_frame, false);
 	RespCapture c2;
+	RequestOptions opts_2{};
+	opts_2.user_ctx = &c2;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), Bytes{}, &RespCapture::on_response,
-	                         &RespCapture::on_failure, &c2),
+	                         &RespCapture::on_failure, opts_2),
 	          Status::Ok);
 	clear_hook();
 
@@ -1246,8 +1276,10 @@ TEST_F(NodeSecurity, ReplayOldEpochRejectedAfterRestart) {
 	std::vector<std::uint8_t> epoch1_frame;
 	capture_next_frame(epoch1_frame, false);
 	RespCapture c1;
+	RequestOptions opts{};
+	opts.user_ctx = &c1;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), Bytes{}, &RespCapture::on_response,
-	                         &RespCapture::on_failure, &c1),
+	                         &RespCapture::on_failure, opts),
 	          Status::Ok);
 	clear_hook();
 	ASSERT_EQ(server.poll(), Status::Ok);
@@ -1258,8 +1290,10 @@ TEST_F(NodeSecurity, ReplayOldEpochRejectedAfterRestart) {
 	ASSERT_EQ(client.init(cfg_a), Status::Ok);
 	exchange_adv(client, server);
 	RespCapture c2;
+	RequestOptions opts_2{};
+	opts_2.user_ctx = &c2;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), Bytes{}, &RespCapture::on_response,
-	                         &RespCapture::on_failure, &c2),
+	                         &RespCapture::on_failure, opts_2),
 	          Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 	ASSERT_EQ(client.poll(), Status::Ok);
@@ -1321,8 +1355,10 @@ TEST_F(NodeSecurity, NonceIsAlways12BytesAcrossKeyedSuites) {
 		spy_a.reset_stats();
 		spy_b.reset_stats();
 		RespCapture cap;
+		RequestOptions opts{};
+		opts.user_ctx = &cap;
 		ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-		                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+		                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 		          Status::Ok);
 		ASSERT_EQ(server.poll(), Status::Ok);
 		ASSERT_EQ(client.poll(), Status::Ok);
@@ -1363,8 +1399,10 @@ TEST_F(NodeSecurity, NonceUniqueAcrossConsecutiveFrames) {
 	constexpr std::size_t kCount = 20u;
 	for (std::size_t i = 0u; i < kCount; ++i) {
 		RespCapture c;
+		RequestOptions opts{};
+		opts.user_ctx = &c;
 		ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-		                         &RespCapture::on_response, &RespCapture::on_failure, &c),
+		                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 		          Status::Ok);
 		ASSERT_EQ(server.poll(), Status::Ok);
 		ASSERT_EQ(client.poll(), Status::Ok);
@@ -1422,12 +1460,16 @@ TEST_F(NodeSecurity, NonceUniqueAcrossSendersAtSameSequence) {
 	spy_a.reset_stats();
 	spy_c.reset_stats();
 	RespCapture cap_a;
+	RequestOptions opts_a{};
+	opts_a.user_ctx = &cap_a;
 	RespCapture cap_c;
+	RequestOptions opts_c{};
+	opts_c.user_ctx = &cap_c;
 	ASSERT_EQ(client_a.request(NodeId(2u), EndpointId(1u), Bytes{}, &RespCapture::on_response,
-	                           &RespCapture::on_failure, &cap_a),
+	                           &RespCapture::on_failure, opts_a),
 	          Status::Ok);
 	ASSERT_EQ(client_c.request(NodeId(2u), EndpointId(1u), Bytes{}, &RespCapture::on_response,
-	                           &RespCapture::on_failure, &cap_c),
+	                           &RespCapture::on_failure, opts_c),
 	          Status::Ok);
 
 	ASSERT_FALSE(spy_a.seal_records().empty());
@@ -1464,8 +1506,10 @@ TEST_F(NodeSecurity, NonceUniqueAcrossRestartEpochs) {
 	spy_a.reset_stats();
 
 	RespCapture c1;
+	RequestOptions opts{};
+	opts.user_ctx = &c1;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), Bytes{}, &RespCapture::on_response,
-	                         &RespCapture::on_failure, &c1),
+	                         &RespCapture::on_failure, opts),
 	          Status::Ok);
 	ASSERT_FALSE(spy_a.seal_records().empty());
 	const std::vector<std::uint8_t> nonce_epoch1 = spy_a.seal_records().front().nonce;
@@ -1477,8 +1521,10 @@ TEST_F(NodeSecurity, NonceUniqueAcrossRestartEpochs) {
 	spy_a.reset_stats();
 
 	RespCapture c2;
+	RequestOptions opts_2{};
+	opts_2.user_ctx = &c2;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), Bytes{}, &RespCapture::on_response,
-	                         &RespCapture::on_failure, &c2),
+	                         &RespCapture::on_failure, opts_2),
 	          Status::Ok);
 	ASSERT_FALSE(spy_a.seal_records().empty());
 	const std::vector<std::uint8_t> nonce_epoch2 = spy_a.seal_records().front().nonce;
@@ -1516,8 +1562,10 @@ TEST_F(NodeSecurity, NonceAndAadMatchBetweenTxAndRx) {
 	spy_b.reset_stats();
 
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 	ASSERT_EQ(client.poll(), Status::Ok);
@@ -1564,8 +1612,10 @@ TEST_F(NodeSecurity, NonceChangesOnRetransmission) {
 	capture_next_frame(first_tx, true);
 
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	clear_hook();
 
@@ -1609,8 +1659,10 @@ TEST_F(NodeSecurity, AadNonEmptyAndChangesWithHeader) {
 
 	for (int i = 0; i < 2; ++i) {
 		RespCapture c;
+		RequestOptions opts{};
+		opts.user_ctx = &c;
 		ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-		                         &RespCapture::on_response, &RespCapture::on_failure, &c),
+		                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 		          Status::Ok);
 		ASSERT_EQ(server.poll(), Status::Ok);
 		ASSERT_EQ(client.poll(), Status::Ok);
@@ -1658,8 +1710,10 @@ TEST_F(NodeSecurity, AttackTagFlipReturnsSecurityNackCrc32) {
 	std::vector<std::uint8_t> captured;
 	capture_next_frame(captured, true);
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	clear_hook();
 
@@ -1704,8 +1758,10 @@ TEST_F(NodeSecurity, AttackTagFlipReturnsSecurityNackAes128Gcm) {
 	std::vector<std::uint8_t> captured;
 	capture_next_frame(captured, true);
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	clear_hook();
 
@@ -1760,8 +1816,10 @@ TEST_F(NodeSecurity, AttackAllTruncationsRejectedAes128Gcm) {
 	std::vector<std::uint8_t> captured;
 	capture_next_frame(captured, true);
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	clear_hook();
 
@@ -1802,8 +1860,10 @@ TEST_F(NodeSecurity, AttackAppendedByteRejectedAes128Gcm) {
 	std::vector<std::uint8_t> captured;
 	capture_next_frame(captured, true);
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	clear_hook();
 
@@ -1912,9 +1972,11 @@ TEST_F(NodeSecurity, AttackPolicyDowngradeAuthOnlyWhenConfidentialityRequired) {
 	std::vector<std::uint8_t> crc_frame;
 	capture_next_frame(crc_frame, false);
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	// Even if rogue crafts a CRC-32 frame directly, server must reject it.
 	if (rogue.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                  &RespCapture::on_response, &RespCapture::on_failure, &cap) == Status::Ok) {
+	                  &RespCapture::on_response, &RespCapture::on_failure, opts) == Status::Ok) {
 		clear_hook();
 		ASSERT_EQ(server.poll(), Status::Ok);
 		ASSERT_EQ(rogue.poll(), Status::Ok);
@@ -1955,8 +2017,10 @@ TEST_F(NodeSecurity, AttackWrongKeySameKeyIdRejected) {
 	ASSERT_EQ(keys_a.add_key(1u, as_bytes(kAltAes128Key)), Status::Ok);
 
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 	EXPECT_EQ(echo_b.calls, 0u);
@@ -1991,8 +2055,10 @@ TEST_F(NodeSecurity, AttackUnknownKeyIdRejected) {
 	add_key_for_suite(keys_a, 9u, kSuiteAes128Gcm);
 
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 	EXPECT_EQ(echo_b.calls, 0u);
@@ -2041,8 +2107,10 @@ TEST_F(NodeSecurity, AttackCrossDestinationReplayRejected) {
 	std::vector<std::uint8_t> captured;
 	capture_next_frame(captured, false);
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	clear_hook();
 	ASSERT_EQ(server_b.poll(), Status::Ok);
@@ -2081,8 +2149,10 @@ TEST_F(NodeSecurity, AttackMidSessionKeyMutationRejected) {
 	exchange_adv(client, server);
 
 	RespCapture c1;
+	RequestOptions opts{};
+	opts.user_ctx = &c1;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &c1),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 	ASSERT_EQ(client.poll(), Status::Ok);
@@ -2093,8 +2163,10 @@ TEST_F(NodeSecurity, AttackMidSessionKeyMutationRejected) {
 	ASSERT_EQ(keys_b.add_key(1u, as_bytes(kAltChaCha256Key)), Status::Ok);
 
 	RespCapture c2;
+	RequestOptions opts_2{};
+	opts_2.user_ctx = &c2;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &c2),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts_2),
 	          Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 	EXPECT_EQ(echo_b.calls, 1u);
@@ -2149,8 +2221,10 @@ TEST_F(NodeSecurity, EdgeZeroLengthPayloadAllSuites) {
 		exchange_adv(client, server);
 
 		RespCapture cap;
+		RequestOptions opts{};
+		opts.user_ctx = &cap;
 		ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), Bytes{}, &RespCapture::on_response,
-		                         &RespCapture::on_failure, &cap),
+		                         &RespCapture::on_failure, opts),
 		          Status::Ok);
 		ASSERT_EQ(server.poll(), Status::Ok);
 		ASSERT_EQ(client.poll(), Status::Ok);
@@ -2193,8 +2267,10 @@ TEST_F(NodeSecurity, EdgeLargePayloadNearMtuAndOversized) {
 	}
 
 	RespCapture cap_ok;
+	RequestOptions opts_ok{};
+	opts_ok.user_ctx = &cap_ok;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), Bytes(large.data(), large.size()),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap_ok),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts_ok),
 	          Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 	ASSERT_EQ(client.poll(), Status::Ok);
@@ -2205,8 +2281,10 @@ TEST_F(NodeSecurity, EdgeLargePayloadNearMtuAndOversized) {
 	// Oversized payload cannot fit with header + section + security overhead.
 	std::vector<std::uint8_t> too_big(LICOM_MAX_MESSAGE + 1u, 0xABu);
 	RespCapture cap_big;
+	RequestOptions opts_big{};
+	opts_big.user_ctx = &cap_big;
 	EXPECT_NE(client.request(NodeId(2u), EndpointId(1u), Bytes(too_big.data(), too_big.size()),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap_big),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts_big),
 	          Status::Ok);
 }
 
@@ -2241,8 +2319,10 @@ TEST_F(NodeSecurity, EdgeRetransmitSealFailureFailsFast) {
 	std::vector<std::uint8_t> dropped;
 	capture_next_frame(dropped, true);
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	clear_hook();
 
@@ -2287,8 +2367,10 @@ TEST_F(NodeSecurity, EdgeMissingCryptoBackendFailsTx) {
 	tr_b.clear_rx();
 
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	EXPECT_NE(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	EXPECT_EQ(tr_b.pending_rx(), 0u);
 }
@@ -2323,8 +2405,10 @@ TEST_F(NodeSecurity, EdgeMissingKeyFailsTx) {
 	tr_b.clear_rx();
 
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	EXPECT_NE(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	EXPECT_EQ(tr_b.pending_rx(), 0u);
 }
@@ -2356,8 +2440,10 @@ TEST_F(NodeSecurity, EdgeBackendReportsUnsupportedSuiteFailsTx) {
 
 	spy_a.force_unsupported = true;
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	EXPECT_NE(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	EXPECT_EQ(tr_b.pending_rx(), 0u);
 }
@@ -2391,8 +2477,10 @@ TEST_F(NodeSecurity, EdgeNoCommonSuiteFailsTxWithoutDowngrade) {
 	tr_b.clear_rx();
 
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	EXPECT_NE(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	EXPECT_EQ(tr_b.pending_rx(), 0u);
 }
@@ -2425,8 +2513,10 @@ TEST_F(NodeSecurity, EdgeSuiteSelectionPrefersPeerSprefAes) {
 	spy_a.reset_stats();
 
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 	ASSERT_EQ(client.poll(), Status::Ok);
@@ -2465,8 +2555,10 @@ TEST_F(NodeSecurity, EdgeSuiteSelectionPrefersPeerSprefChaCha) {
 	spy_a.reset_stats();
 
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 	ASSERT_EQ(client.poll(), Status::Ok);
@@ -2524,8 +2616,10 @@ TEST_F(NodeSecurity, EdgePeerScopedKeyPreferredOverSharedKey) {
 
 	spy_a.reset_stats();
 	RespCapture cap_b;
+	RequestOptions opts{};
+	opts.user_ctx = &cap_b;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap_b),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	ASSERT_EQ(spy_a.seal_records().size(), 1u);
 	EXPECT_EQ(spy_a.seal_records().front().key_id, 2u);
@@ -2535,8 +2629,10 @@ TEST_F(NodeSecurity, EdgePeerScopedKeyPreferredOverSharedKey) {
 
 	spy_a.reset_stats();
 	RespCapture cap_c;
+	RequestOptions opts_c{};
+	opts_c.user_ctx = &cap_c;
 	ASSERT_EQ(client.request(NodeId(3u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap_c),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts_c),
 	          Status::Ok);
 	ASSERT_EQ(spy_a.seal_records().size(), 1u);
 	EXPECT_EQ(spy_a.seal_records().front().key_id, 1u);
@@ -2607,8 +2703,10 @@ TEST_F(NodeSecurity, EdgeUnicastSecuringConfig) {
 	std::vector<std::uint8_t> wire_plain;
 	capture_next_frame(wire_plain, false);
 	RespCapture c1;
+	RequestOptions opts{};
+	opts.user_ctx = &c1;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), Bytes{}, &RespCapture::on_response,
-	                         &RespCapture::on_failure, &c1),
+	                         &RespCapture::on_failure, opts),
 	          Status::Ok);
 	clear_hook();
 	ASSERT_EQ(server.poll(), Status::Ok);
@@ -2627,8 +2725,10 @@ TEST_F(NodeSecurity, EdgeUnicastSecuringConfig) {
 	std::vector<std::uint8_t> wire_sec;
 	capture_next_frame(wire_sec, false);
 	RespCapture c2;
+	RequestOptions opts_2{};
+	opts_2.user_ctx = &c2;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), Bytes{}, &RespCapture::on_response,
-	                         &RespCapture::on_failure, &c2),
+	                         &RespCapture::on_failure, opts_2),
 	          Status::Ok);
 	clear_hook();
 	ASSERT_EQ(server.poll(), Status::Ok);
@@ -2666,8 +2766,10 @@ TEST_F(NodeSecurity, EdgeResponseIsAlsoProtected) {
 	exchange_adv(client, server);
 
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 
 	spy_b.reset_stats();
@@ -2717,13 +2819,17 @@ TEST_F(NodeSecurity, EdgeBidirectionalConcurrentRequests) {
 	const std::array<std::uint8_t, 3u> msg_ab{ 0xAAu, 0x01u, 0x02u };
 	const std::array<std::uint8_t, 3u> msg_ba{ 0xBBu, 0x03u, 0x04u };
 	RespCapture cap_a;
+	RequestOptions opts_a{};
+	opts_a.user_ctx = &cap_a;
 	RespCapture cap_b;
+	RequestOptions opts_b{};
+	opts_b.user_ctx = &cap_b;
 
 	ASSERT_EQ(node_a.request(NodeId(2u), EndpointId(1u), as_bytes(msg_ab),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap_a),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts_a),
 	          Status::Ok);
 	ASSERT_EQ(node_b.request(NodeId(1u), EndpointId(1u), as_bytes(msg_ba),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap_b),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts_b),
 	          Status::Ok);
 
 	ASSERT_EQ(node_a.poll(), Status::Ok);
@@ -2791,12 +2897,16 @@ TEST_F(NodeSecurity, EdgeMixedSuiteClientsOnOneServer) {
 
 	spy_b.reset_stats();
 	RespCapture cap_a;
+	RequestOptions opts_a{};
+	opts_a.user_ctx = &cap_a;
 	RespCapture cap_c;
+	RequestOptions opts_c{};
+	opts_c.user_ctx = &cap_c;
 	ASSERT_EQ(client_chacha.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                                &RespCapture::on_response, &RespCapture::on_failure, &cap_a),
+	                                &RespCapture::on_response, &RespCapture::on_failure, opts_a),
 	          Status::Ok);
 	ASSERT_EQ(client_aes.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                             &RespCapture::on_response, &RespCapture::on_failure, &cap_c),
+	                             &RespCapture::on_response, &RespCapture::on_failure, opts_c),
 	          Status::Ok);
 
 	ASSERT_EQ(server.poll(), Status::Ok);
@@ -2902,8 +3012,10 @@ TEST_F(NodeSecurity, AttackPolicyDowngradeRealAuthOnlyWhenConfidentialityRequire
 		return true;
 	});
 	RespCapture auth_cap;
+	RequestOptions auth_opts{};
+	auth_opts.user_ctx = &auth_cap;
 	ASSERT_EQ(auth_client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                              &RespCapture::on_response, &RespCapture::on_failure, &auth_cap),
+	                              &RespCapture::on_response, &RespCapture::on_failure, auth_opts),
 	          Status::Ok);
 	local_net.set_drop_predicate(nullptr);
 	ASSERT_FALSE(auth_frame.empty());
@@ -2994,8 +3106,10 @@ TEST_F(NodeSecurity, AttackPolicyDowngradeCrc32AndUnprotectedWhenAuthenticityReq
 		return true;
 	});
 	RespCapture crc_cap;
+	RequestOptions crc_opts{};
+	crc_opts.user_ctx = &crc_cap;
 	ASSERT_EQ(crc_client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                             &RespCapture::on_response, &RespCapture::on_failure, &crc_cap),
+	                             &RespCapture::on_response, &RespCapture::on_failure, crc_opts),
 	          Status::Ok);
 	local_net.set_drop_predicate(nullptr);
 	ASSERT_FALSE(crc_frame.empty());
@@ -3072,8 +3186,10 @@ TEST_F(NodeSecurity, EdgeAsymmetricSreqUpgradesTxToPeerRequirement) {
 	const std::array<std::uint8_t, 2u> tiny = { 0xABu,
 		                                        0xCDu }; // Fits within 64 B unknown-peer cap.
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), Bytes(tiny.data(), tiny.size()),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	ASSERT_EQ(spy_a.seal_records().size(), 1u);
 	EXPECT_EQ(spy_a.seal_records().front().suite, SecuritySuite::aes128_gcm_aead());
@@ -3112,8 +3228,10 @@ TEST_F(NodeSecurity, ReplayWindowUnchangedAfterFailedAuth) {
 	std::vector<std::uint8_t> valid_frame;
 	capture_next_frame(valid_frame, true);
 	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
 	          Status::Ok);
 	clear_hook();
 	ASSERT_FALSE(valid_frame.empty());
@@ -3173,8 +3291,9 @@ TEST_F(NodeSecurity, ReplayWindowsIndependentPerKeyId) {
 	std::vector<std::uint8_t> frame_k1;
 	capture_next_frame(frame_k1, false);
 	RespCapture c1;
+	opts_k1.user_ctx = &c1;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &c1, nullptr,
+	                         &RespCapture::on_response, &RespCapture::on_failure,
 	                         opts_k1),
 	          Status::Ok);
 	clear_hook();
@@ -3186,9 +3305,9 @@ TEST_F(NodeSecurity, ReplayWindowsIndependentPerKeyId) {
 	std::vector<std::uint8_t> frame_k2;
 	capture_next_frame(frame_k2, false);
 	RespCapture c2;
+	opts_k2.user_ctx = &c2;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &c2, nullptr,
-	                         opts_k2),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts_k2),
 	          Status::Ok);
 	clear_hook();
 	ASSERT_EQ(server.poll(), Status::Ok);
@@ -3273,18 +3392,18 @@ TEST_F(NodeSecurity, AttackKeyPermissionViolationRejected) {
 	RequestOptions opts_rx_only{};
 	opts_rx_only.key_id = 2u;
 	RespCapture cap_tx;
+	opts_rx_only.user_ctx = &cap_tx;
 	EXPECT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap_tx, nullptr,
-	                         opts_rx_only),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts_rx_only),
 	          Status::Security);
 
 	// TX with key_id=1 succeeds on A, but B must reject it because allow_rx=false.
 	RequestOptions opts_tx_only{};
 	opts_tx_only.key_id = 1u;
 	RespCapture cap_rx;
+	opts_tx_only.user_ctx = &cap_rx;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure, &cap_rx, nullptr,
-	                         opts_tx_only),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts_tx_only),
 	          Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 	EXPECT_EQ(echo_b.calls, 0u);

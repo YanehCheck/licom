@@ -45,6 +45,12 @@ namespace licom {
 		/** @brief Optional pre-shared key_id override (nullopt = auto-select via IKeyStore). */
 		std::optional<std::uint8_t> key_id{};
 #endif
+		/** @brief Per-request timeout override (0 uses NodeConfig::request_timeout_ms). */
+		std::uint32_t timeout_ms = 0u;
+		/** @brief Optional user context pointer passed back to response/failure callbacks. */
+		void* user_ctx = nullptr;
+		/** @brief Optional output receiving the allocated transaction ID. */
+		types::TransactionId* out_tx_id = nullptr;
 	};
 
 	/** @brief Options for outgoing RESPONSE sections. */
@@ -96,6 +102,23 @@ namespace licom {
 		wire::SectionType target_section{};
 		types::NodeId sender{};
 		const state::SectionModifiers& modifiers;
+		void* user_ctx = nullptr;
+	};
+
+	/** @brief Metadata passed to incoming RESPONSE handlers. */
+	struct ResponseRxContext {
+		types::NodeId sender{};
+		types::ApplicationService srv{};
+		types::TransactionId tx_id{};
+		const state::SectionModifiers& modifiers;
+		void* user_ctx = nullptr;
+	};
+
+	/** @brief Metadata passed to outgoing request failure handlers. */
+	struct RequestFailureRxContext {
+		types::NodeId dest{};
+		types::ApplicationService srv{};
+		types::TransactionId tx_id{};
 		void* user_ctx = nullptr;
 	};
 } // namespace licom

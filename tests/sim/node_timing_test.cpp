@@ -67,17 +67,16 @@ namespace {
 		NackReason fail_reason{};
 		state::SectionModifiers modifiers{}; // Timing values are copies; the clock stays live.
 
-		static void on_response(NodeId, ApplicationService, TransactionId, ResponseStatus status,
-		                        Bytes, const state::SectionModifiers& modifiers, void* user_ctx) {
-			auto* self = static_cast<RespCapture*>(user_ctx);
+		static void on_response(ResponseStatus status,
+		                        Bytes, const ResponseRxContext& ctx) {
+			auto* self = static_cast<RespCapture*>(ctx.user_ctx);
 			++self->responses;
 			self->status = status;
-			self->modifiers = modifiers;
+			self->modifiers = ctx.modifiers;
 		}
 
-		static void on_failure(NodeId, ApplicationService, TransactionId, NackReason reason,
-		                       void* user_ctx) {
-			auto* self = static_cast<RespCapture*>(user_ctx);
+		static void on_failure(NackReason reason, const RequestFailureRxContext& ctx) {
+			auto* self = static_cast<RespCapture*>(ctx.user_ctx);
 			++self->failures;
 			self->fail_reason = reason;
 		}
@@ -145,9 +144,11 @@ namespace {
 			ASSERT_EQ(client.poll(), Status::Ok);
 		}
 
-		Status request(const RequestOptions& opts = {}) {
+		Status request(RequestOptions opts = {}) {
+			opts.user_ctx = &cap;
+			opts.out_tx_id = &sent_tx;
 			return client.request(server_id, EndpointId(1u), Bytes{}, &RespCapture::on_response,
-			                      &RespCapture::on_failure, &cap, &sent_tx, opts);
+			                      &RespCapture::on_failure, opts);
 		}
 
 		// -- Wire helpers --

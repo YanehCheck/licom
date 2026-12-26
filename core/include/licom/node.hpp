@@ -61,9 +61,8 @@ namespace licom {
 	using ControlModifierObserver = void (*)(const ControlRxContext& ctx);
 
 	/** @brief Callback invoked when a reliable unicast message permanently fails or times out. */
-	using DeliveryFailureCallback = void (*)(types::NodeId dest, types::SequenceNumber seq,
-	                                         std::optional<types::NackReason> nack_reason,
-	                                         void* user_ctx);
+	using DeliveryFailureCallback = void (*)(types::NackReason nack_reason, types::NodeId dest,
+	                                         types::SequenceNumber seq, void* user_ctx);
 
 	/** @brief Callback invoked when a peer appears, restarts, leaves, or times out. */
 	using PeerEventCallback = void (*)(types::NodeId peer_id, PeerEvent event, void* user_ctx);
@@ -291,12 +290,11 @@ namespace licom {
 		 *         peer is unknown, Status::NoResources if the request/inflight table is full,
 		 *         or an encoding/transport error.
 		 */
-		[[nodiscard]] Status
-		request(types::NodeId dest_id, types::EndpointId endpoint_id,
-		        helpers::Span<const std::uint8_t> payload, state::ResponseCallback on_response,
-		        state::RequestFailureCallback on_failure = nullptr, void* user_ctx = nullptr,
-		        types::TransactionId* out_tx_id = nullptr, const RequestOptions& opts = {},
-		        std::uint32_t timeout_ms = 0u);
+		[[nodiscard]] Status request(types::NodeId dest_id, types::EndpointId endpoint_id,
+		                             helpers::Span<const std::uint8_t> payload,
+		                             state::ResponseCallback on_response,
+		                             state::RequestFailureCallback on_failure = nullptr,
+		                             const RequestOptions& opts = {});
 
 		/**
 		 * @brief Sends a single-topic PUBLISH datagram.
@@ -321,6 +319,14 @@ namespace licom {
 			return publish(item.topic, item.payload, opts);
 		}
 
+		/**
+		 * @brief Sends multiple PUBLISH items sharing @p opts.
+		 * @details Uses per-subscriber unicast when configured (or for a single tracked subscriber
+		 *          if enabled), otherwise sends via transport_.send_topic(). Splits across
+		 *          multiple datagrams if @p items exceeds frame/MTU limits.
+		 * @return Status::Ok, Status::BadValue if @p items is empty, or an encoding/transport
+		 *         error (with unicast fan-out, the last error).
+		 */
 		[[nodiscard]] Status publish_multiple(helpers::Span<const types::PublishItem> items,
 		                                      const PublishOptions& opts = {});
 
@@ -377,12 +383,30 @@ namespace licom {
 		[[nodiscard]] Status advertise(std::uint16_t ttl_s, const ControlOptions& opts = {});
 
 		/**
-		 * @brief Broadcasts a SOLICITATION(P=0) discovery query.
+		 * @brief Broadcasts a permanent ADVERTISEMENT with the current node capabilities and epoch.
+		 * @note Usually not needed; Node sends startup and periodic TTL refresh advertisements
+		 *       automatically when NodeConfig::advertisement_ttl_s is non-zero.
+		 */
+		[[nodiscard]] Status advertise_permanent(const ControlOptions& opts = {}) {
+			return advertise(0xFFFFu, opts);
+		}
+
+		/**
+		 * @brief Sends a SOLICITATION(P=0) discovery query.
 		 * @note Usually not needed; Node sends an initial solicitation automatically on entering
 		 *       Active state when NodeConfig::solicit_on_startup is true.
 		 */
 		[[nodiscard]] Status solicit(types::NodeId target_id = types::NodeId::broadcast(),
 		                             const ControlOptions& opts = {});
+
+		/**
+		 * @brief Broadcasts a SOLICITATION(P=0) discovery query.
+		 * @note Usually not needed; Node sends an initial solicitation automatically on entering
+		 *       Active state when NodeConfig::solicit_on_startup is true.
+		 */
+		[[nodiscard]] Status solicit(const ControlOptions& opts = {}) {
+			return solicit(types::NodeId::broadcast(), opts);
+		}
 
 		/**
 		 * @brief Sends a pre-built reliable unicast message (`A=1`) and tracks it for ACK/retry.

@@ -147,9 +147,10 @@ namespace licom {
 #endif
 		state_.requests.drain([](const state::RequestEntry& req) {
 			if (req.on_failure != nullptr) {
-				req.on_failure(req.dest, types::ApplicationService(req.srv),
-				               types::TransactionId(req.tx_id), types::NackReason::unspecified(),
-				               req.user_ctx);
+				RequestFailureRxContext ctx{ req.dest, types::ApplicationService(req.srv),
+					                         types::TransactionId(req.tx_id), req.user_ctx };
+
+				req.on_failure(types::NackReason::unspecified(), ctx);
 			}
 		});
 		leave_all_topics();
@@ -292,9 +293,9 @@ namespace licom {
 		(void) state_.requests.expire(now_ms, [this](const state::RequestEntry& expired) {
 			(void) state_.inflight.remove(expired.dest, expired.seq);
 			if (expired.on_failure != nullptr) {
-				expired.on_failure(expired.dest, types::ApplicationService(expired.srv),
-				                   types::TransactionId(expired.tx_id),
-				                   types::NackReason::unspecified(), expired.user_ctx);
+				RequestFailureRxContext ctx{ expired.dest, types::ApplicationService(expired.srv),
+					                         types::TransactionId(expired.tx_id), expired.user_ctx };
+				expired.on_failure(types::NackReason::unspecified(), ctx);
 			}
 		});
 
@@ -365,7 +366,8 @@ namespace licom {
 					entry = state::InflightEntry{};
 					fail_request_by_seq(dest, seq, types::NackReason::unspecified());
 					if (on_delivery_failure_ != nullptr) {
-						on_delivery_failure_(dest, seq, std::nullopt, on_delivery_failure_ctx_);
+						on_delivery_failure_(types::NackReason::unspecified(), dest, seq,
+						                     on_delivery_failure_ctx_);
 					}
 					continue;
 				}
@@ -377,7 +379,7 @@ namespace licom {
 					entry = state::InflightEntry{};
 					fail_request_by_seq(dest, seq, types::NackReason::security());
 					if (on_delivery_failure_ != nullptr) {
-						on_delivery_failure_(dest, seq, types::NackReason::security(),
+						on_delivery_failure_(types::NackReason::security(), dest, seq,
 						                     on_delivery_failure_ctx_);
 					}
 					continue;
@@ -407,9 +409,8 @@ namespace licom {
 	Status Node::request(types::NodeId dest_id, types::EndpointId endpoint_id,
 	                     helpers::Span<const std::uint8_t> payload,
 	                     state::ResponseCallback on_response,
-	                     state::RequestFailureCallback on_failure, void* user_ctx,
-	                     types::TransactionId* out_tx_id, const RequestOptions& opts,
-	                     std::uint32_t timeout_ms) {
+	                     state::RequestFailureCallback on_failure,
+	                     const RequestOptions& opts) {
 		if (dest_id.is_broadcast() || state_.self_id.is_broadcast() ||
 		    identity_state_ != IdentityState::Active) {
 			return Status::BadValue;
@@ -477,13 +478,13 @@ namespace licom {
 		datagram = builder.written();
 #endif
 
-		const std::uint32_t eff_timeout = (timeout_ms > 0u) ? timeout_ms : cfg_.request_timeout_ms;
+		const std::uint32_t eff_timeout = (opts.timeout_ms > 0u) ? opts.timeout_ms : cfg_.request_timeout_ms;
 		status = check_tx(status, datagram.size(), dest_id);
 		if (status != Status::Ok)
 			return status;
 		status = state_.requests.insert(dest_id, raw_tx_id, hdr.sequence, req.srv.raw(),
 		                                clock_.now_ms() + eff_timeout, on_response, on_failure,
-		                                user_ctx);
+		                                opts.user_ctx);
 		if (status != Status::Ok) {
 			return status;
 		}
@@ -494,8 +495,8 @@ namespace licom {
 			return status;
 		}
 
-		if (out_tx_id != nullptr) {
-			*out_tx_id = types::TransactionId(raw_tx_id);
+		if (opts.out_tx_id != nullptr) {
+			*opts.out_tx_id = types::TransactionId(raw_tx_id);
 		}
 		return Status::Ok;
 	}
@@ -1773,7 +1774,7 @@ namespace licom {
 		(void) state_.inflight.remove(header.sender, ack.seq);
 		fail_request_by_seq(header.sender, ack.seq, ack.reason);
 		if (on_delivery_failure_ != nullptr) {
-			on_delivery_failure_(header.sender, ack.seq, ack.reason, on_delivery_failure_ctx_);
+			on_delivery_failure_(ack.reason, header.sender, ack.seq, on_delivery_failure_ctx_);
 		}
 	}
 
@@ -2103,11 +2104,18 @@ namespace licom {
 			return;
 		}
 		const state::ResponseCallback cb = entry->on_response;
-		void* ctx = entry->user_ctx;
+		void* user_ctx = entry->user_ctx;
 		(void) state_.inflight.remove(header.sender, entry->seq);
 		(void) state_.requests.remove(header.sender, resp.tx_id.raw());
 		if (cb != nullptr) {
-			cb(header.sender, resp.srv, resp.tx_id, resp.status, resp.payload, modifiers, ctx);
+			ResponseRxContext ctx{
+				header.sender,
+				resp.srv,
+				resp.tx_id,
+				modifiers,
+				user_ctx
+			};
+			cb(resp.status, resp.payload, ctx);
 		}
 	}
 
@@ -2180,8 +2188,9 @@ namespace licom {
 			(void) state_.requests.remove(dest, tx_id);
 		}
 		if (fail_cb != nullptr) {
-			fail_cb(dest, types::ApplicationService(srv), types::TransactionId(tx_id), reason,
-			        fail_ctx);
+			RequestFailureRxContext ctx{ dest, types::ApplicationService(srv),
+				                         types::TransactionId(tx_id), fail_ctx };
+			fail_cb(reason, ctx);
 		}
 	}
 

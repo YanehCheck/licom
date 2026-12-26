@@ -27,9 +27,9 @@ namespace {
 		std::size_t count = 0u;
 		NodeId last_dest{};
 		SequenceNumber last_seq{};
-		std::optional<NackReason> last_reason{};
+		NackReason last_reason{};
 
-		static void on_fail(NodeId dest, SequenceNumber seq, std::optional<NackReason> reason,
+		static void on_fail(NackReason reason, NodeId dest, SequenceNumber seq,
 		                    void* ctx) {
 			auto* self = static_cast<FailureCapture*>(ctx);
 			++self->count;
@@ -196,7 +196,6 @@ TEST_F(NodeReliability, BackoffMaxRetriesAndLossRecovery) {
 	EXPECT_EQ(fail_cap.count, 1u);
 	EXPECT_EQ(fail_cap.last_dest, NodeId(2u));
 	EXPECT_EQ(fail_cap.last_seq, SequenceNumber(2u));
-	EXPECT_FALSE(fail_cap.last_reason.has_value());
 }
 
 TEST_F(NodeReliability, PermanentNackAbortsTransientRetries) {
@@ -222,8 +221,7 @@ TEST_F(NodeReliability, PermanentNackAbortsTransientRetries) {
 	ASSERT_EQ(a.poll(), Status::Ok);
 	EXPECT_EQ(a.state().inflight.size(), 0u);
 	EXPECT_EQ(fail_cap.count, 1u);
-	ASSERT_TRUE(fail_cap.last_reason.has_value());
-	EXPECT_EQ(*fail_cap.last_reason, NackReason::bad_args());
+	EXPECT_EQ(fail_cap.last_reason, NackReason::bad_args());
 }
 
 TEST_F(NodeReliability, InflightOverflowAndUnknownAckIgnored) {
@@ -265,8 +263,7 @@ TEST_F(NodeReliability, NackReasonMatrix) {
 		ASSERT_EQ(a.poll(), Status::Ok);
 		EXPECT_EQ(a.state().inflight.size(), 0u);
 		EXPECT_EQ(fail_cap.count, before + 1u);
-		ASSERT_TRUE(fail_cap.last_reason.has_value());
-		EXPECT_EQ(*fail_cap.last_reason, reason);
+		EXPECT_EQ(fail_cap.last_reason, reason);
 		++seq;
 	}
 
