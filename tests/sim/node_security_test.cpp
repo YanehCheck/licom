@@ -239,7 +239,7 @@ namespace {
 	};
 
 	ResponseStatus echo_handler(Bytes payload, helpers::Span<std::uint8_t> out,
-	                            std::size_t& out_len, const RequestContext& ctx) {
+	                            std::size_t& out_len, const RequestRxContext& ctx) {
 		if (ctx.user_ctx != nullptr) {
 			auto* st = static_cast<EchoState*>(ctx.user_ctx);
 			++st->calls;

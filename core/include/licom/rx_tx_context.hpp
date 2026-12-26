@@ -13,6 +13,8 @@
 
 namespace licom {
 
+	// ----- Message options ------
+
 	/** @brief Options for outgoing PUBLISH sections. */
 	struct PublishOptions {
 		types::Priority prio = types::Priority::default_value();
@@ -71,8 +73,10 @@ namespace licom {
 #endif
 	};
 
+	// ----- Rx Contexts ------
+
 	/** @brief Metadata passed to incoming PUBLISH handlers. */
-	struct PublishContext {
+	struct PublishRxContext {
 		types::TopicId topic{};
 		types::NodeId sender{};
 		const state::SectionModifiers& modifiers;
@@ -80,7 +84,7 @@ namespace licom {
 	};
 
 	/** @brief Metadata and reply options passed to incoming REQUEST handlers. */
-	struct RequestContext {
+	struct RequestRxContext {
 		types::NodeId sender{};
 		const state::SectionModifiers& modifiers;
 		ResponseOptions& reply_opts; // Mutable so the handler can set prio/aux_data/timing/key_id
@@ -88,7 +92,7 @@ namespace licom {
 	};
 
 	/** @brief Metadata passed to control-section modifier observers. */
-	struct ControlContext {
+	struct ControlRxContext {
 		wire::SectionType target_section{};
 		types::NodeId sender{};
 		const state::SectionModifiers& modifiers;

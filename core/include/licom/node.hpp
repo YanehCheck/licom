@@ -55,10 +55,10 @@ namespace licom {
 
 	/** @brief Plain C-style callback for incoming PUBLISH sections. */
 	using PublishCallback = void (*)(helpers::Span<const std::uint8_t> payload,
-	                                 const PublishContext& ctx);
+	                                 const PublishRxContext& ctx);
 
 	/** @brief Optional observer invoked when a control section carries modifiers. */
-	using ControlModifierObserver = void (*)(const ControlContext& ctx);
+	using ControlModifierObserver = void (*)(const ControlRxContext& ctx);
 
 	/** @brief Callback invoked when a reliable unicast message permanently fails or times out. */
 	using DeliveryFailureCallback = void (*)(types::NodeId dest, types::SequenceNumber seq,

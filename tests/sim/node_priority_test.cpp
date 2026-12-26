@@ -38,7 +38,7 @@ namespace {
 	}
 
 	ResponseStatus echo(Bytes payload, helpers::Span<std::uint8_t> out,
-	                    std::size_t& out_len, const RequestContext&) {
+	                    std::size_t& out_len, const RequestRxContext&) {
 		out_len = std::min(payload.size(), out.size());
 		std::copy_n(payload.begin(), out_len, out.begin());
 		return ResponseStatus::ok();
@@ -100,7 +100,7 @@ namespace {
 			          nullptr);
 		}
 
-		static void on_publish(Bytes payload, const PublishContext& ctx) {
+		static void on_publish(Bytes payload, const PublishRxContext& ctx) {
 			auto* self = static_cast<NodePriority*>(ctx.user_ctx);
 			const int tag = payload.size() > 0u ? static_cast<int>(*payload.begin()) : 0;
 			self->log.push_back(tag);

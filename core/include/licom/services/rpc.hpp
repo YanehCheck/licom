@@ -47,7 +47,7 @@ namespace licom::services {
 		};
 
 		template <typename R, typename... Rest>
-		struct RpcFnTraits<R (*)(const RequestContext&, Rest...)> {
+		struct RpcFnTraits<R (*)(const RequestRxContext&, Rest...)> {
 			using Return = R;
 			using ArgsTuple = std::tuple<std::decay_t<Rest>...>;
 			static constexpr bool kTakesContext = true;
@@ -170,7 +170,7 @@ namespace licom::services {
 		}
 
 		template <auto Fn, typename Tuple, std::size_t... Is>
-		inline decltype(auto) invoke_rpc_fn(const RequestContext& ctx, Tuple&& args,
+		inline decltype(auto) invoke_rpc_fn(const RequestRxContext& ctx, Tuple&& args,
 		                                    std::index_sequence<Is...>) {
 			using Traits = RpcFnTraits<decltype(Fn)>;
 			if constexpr (Traits::kTakesContext) {
@@ -183,7 +183,7 @@ namespace licom::services {
 
 		template <auto Fn>
 		inline types::ResponseStatus
-		rpc_thunk(const RequestContext& ctx, helpers::Span<const std::uint8_t> payload,
+		rpc_thunk(const RequestRxContext& ctx, helpers::Span<const std::uint8_t> payload,
 		          helpers::Span<std::uint8_t> out_buf, std::size_t& out_len) {
 			out_len = 0u;
 			if (simpleargs::ArgsReader::validate(payload) != Status::Ok) {
@@ -243,7 +243,7 @@ namespace licom::services {
 		}
 
 		inline types::ResponseStatus
-		rpc_introspect_handler(const RequestContext& ctx, helpers::Span<const std::uint8_t> payload,
+		rpc_introspect_handler(const RequestRxContext& ctx, helpers::Span<const std::uint8_t> payload,
 		                       helpers::Span<std::uint8_t> out_buf, std::size_t& out_len) {
 			out_len = 0u;
 			const auto* table =

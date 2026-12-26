@@ -50,7 +50,7 @@ namespace {
 	Probe g_probe;
 
 	ResponseStatus probe_handler(Bytes, helpers::Span<std::uint8_t>, std::size_t& out_len,
-	                             const RequestContext& ctx) {
+	                             const RequestRxContext& ctx) {
 		++g_probe.calls;
 		g_probe.timestamp = ctx.modifiers.timestamp_us();
 		g_probe.left_at_entry.push_back(us(ctx.modifiers.get_execution_time_left()));
@@ -609,7 +609,7 @@ namespace {
 
 	std::vector<Sample> g_samples;
 
-	void sample_handler(Bytes, const PublishContext& ctx) {
+	void sample_handler(Bytes, const PublishRxContext& ctx) {
 		g_samples.push_back({ ctx.topic, ctx.modifiers.timestamp_us(),
 		                      us(ctx.modifiers.get_validity_time_left()),
 		                      ctx.modifiers.has_modifier(TimingType::update_deadline()) });

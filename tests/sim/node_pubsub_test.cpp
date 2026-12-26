@@ -768,7 +768,7 @@ TEST_F(NodePubSub, TopicTableRoutesWithFallback) {
 	int hits = 0;
 	const std::array<licom::state::TopicEntry, 1u> table{
 		{ { TopicId(101u),
-		    [](helpers::Span<const std::uint8_t>, const PublishContext& ctx) {
+		    [](helpers::Span<const std::uint8_t>, const PublishRxContext& ctx) {
 				++*static_cast<int*>(ctx.user_ctx);
 			},
 		    &hits } }
@@ -836,7 +836,7 @@ TEST_F(NodePubSub, SingleSubPubUnsubWithAuxData) {
 	std::vector<std::uint8_t> got_aux;
 	const std::array<licom::state::TopicEntry, 1u> table{
 		{ { topic,
-		    [](helpers::Span<const std::uint8_t>, const PublishContext& ctx) {
+		    [](helpers::Span<const std::uint8_t>, const PublishRxContext& ctx) {
 				if (const auto* s = ctx.modifiers.get_modifier(ExtensionType::aux_data());
 		            s != nullptr) {
 					static_cast<std::vector<std::uint8_t>*>(ctx.user_ctx)->assign(s->begin(), s->end());

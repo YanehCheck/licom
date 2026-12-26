@@ -20,7 +20,7 @@ namespace licom::state {
 	 * @param modifiers Control modifiers for the publish message.
 	 */
 	using TopicHandler = void (*)(helpers::Span<const std::uint8_t> payload,
-	                              const PublishContext& ctx);
+	                              const PublishRxContext& ctx);
 
 	/** @brief Which deadline of a topic was violated. */
 	enum class DeadlineViolation : std::uint8_t {

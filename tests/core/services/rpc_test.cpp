@@ -23,7 +23,7 @@
 namespace {
 
 #if LICOM_ENABLE_RPC
-	using licom::RequestContext;
+	using licom::RequestRxContext;
 	using licom::ResponseOptions;
 	using licom::Status;
 	using licom::helpers::Span;
@@ -124,7 +124,7 @@ namespace {
 		return { static_cast<float>(ch) * 1.5f, (ch % 2u) == 0u };
 	}
 
-	std::int32_t fn_with_ctx(const RequestContext& ctx, std::int32_t delta) {
+	std::int32_t fn_with_ctx(const RequestRxContext& ctx, std::int32_t delta) {
 		ctx.reply_opts.prio = Priority(7u);
 		const auto* base = static_cast<const std::int32_t*>(ctx.user_ctx);
 		return (base != nullptr ? *base : 0) + static_cast<std::int32_t>(ctx.sender.raw()) + delta;
@@ -139,7 +139,7 @@ TEST(Rpc, VoidCall) {
 	std::size_t resp_len = 0u;
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
-	const RequestContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
+	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
 
 	EXPECT_EQ(rpc_thunk<&fn_void>(ctx, Span<const std::uint8_t>{},
 	                              Span<std::uint8_t>(resp_buf.data(), resp_buf.size()), resp_len),
@@ -153,7 +153,7 @@ TEST(Rpc, BoolType) {
 	std::size_t resp_len = 0u;
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
-	const RequestContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
+	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
 
 	for (const bool in : { false, true }) {
 		Writer w(req_buf.data(), req_buf.size());
@@ -180,7 +180,7 @@ TEST(Rpc, IntegerTypes) {
 	std::size_t resp_len = 0u;
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
-	const RequestContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
+	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
 
 	auto check = [&](auto thunk, auto val) {
 		using T = decltype(val);
@@ -224,7 +224,7 @@ TEST(Rpc, FloatingPointTypes) {
 	std::size_t resp_len = 0u;
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
-	const RequestContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
+	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
 
 	{
 		const Half in = Half::from_bits(0x3C00u);
@@ -288,7 +288,7 @@ TEST(Rpc, StringNonEmptyAndEmpty) {
 	std::size_t resp_len = 0u;
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
-	const RequestContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
+	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
 
 	for (const std::string_view in : { std::string_view{}, std::string_view("licom") }) {
 		Writer w(req_buf.data(), req_buf.size());
@@ -315,7 +315,7 @@ TEST(Rpc, BytesNonEmptyAndEmpty) {
 	std::size_t resp_len = 0u;
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
-	const RequestContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
+	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
 
 	{
 		Writer w(req_buf.data(), req_buf.size());
@@ -364,7 +364,7 @@ TEST(Rpc, ArrayArgAndReturnNonEmptyAndEmpty) {
 	std::size_t resp_len = 0u;
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
-	const RequestContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
+	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
 
 	{
 		Writer w(req_buf.data(), req_buf.size());
@@ -441,7 +441,7 @@ TEST(Rpc, TupleReturn) {
 	std::size_t resp_len = 0u;
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
-	const RequestContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
+	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
 
 	Writer w(req_buf.data(), req_buf.size());
 	ArgsWriter aw(w);
@@ -470,7 +470,7 @@ TEST(Rpc, ContextAwareHandlerAndDescriptor) {
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
 	std::int32_t base = 100;
-	const RequestContext ctx{ NodeId(5u), mods, reply_opts, &base };
+	const RequestRxContext ctx{ NodeId(5u), mods, reply_opts, &base };
 
 	Writer w(req_buf.data(), req_buf.size());
 	ArgsWriter aw(w);
@@ -501,7 +501,7 @@ TEST(Rpc, RejectsMalformedSimpleArgs) {
 	std::size_t resp_len = 123u;
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
-	const RequestContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
+	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
 
 	EXPECT_EQ(rpc_thunk<&fn_void>(ctx, Span<const std::uint8_t>(req_buf.data(), 1u),
 	                              Span<std::uint8_t>(resp_buf.data(), resp_buf.size()), resp_len),
@@ -515,7 +515,7 @@ TEST(Rpc, RejectsWrongArgTypeOrTooFewArgs) {
 	std::size_t resp_len = 123u;
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
-	const RequestContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
+	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
 
 	{
 		Writer w(req_buf.data(), req_buf.size());
@@ -546,7 +546,7 @@ TEST(Rpc, RejectsTrailingExtraArg) {
 	std::size_t resp_len = 123u;
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
-	const RequestContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
+	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
 
 	Writer w(req_buf.data(), req_buf.size());
 	ArgsWriter aw(w);
@@ -566,7 +566,7 @@ TEST(Rpc, OutputBufferTooSmall) {
 	std::size_t resp_len = 123u;
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
-	const RequestContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
+	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
 
 	Writer w(req_buf.data(), req_buf.size());
 	ArgsWriter aw(w);
@@ -587,7 +587,7 @@ TEST(Rpc, IntrospectEmptyTable) {
 	std::size_t resp_len = 0u;
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
-	const RequestContext ctx{ NodeId(1u), mods, reply_opts, user_ctx };
+	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, user_ctx };
 
 	ASSERT_EQ(rpc_introspect_handler(ctx, Span<const std::uint8_t>{},
 	                                 Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
@@ -615,7 +615,7 @@ TEST(Rpc, IntrospectSingleFunction) {
 	std::size_t resp_len = 0u;
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
-	const RequestContext ctx{ NodeId(1u), mods, reply_opts, user_ctx };
+	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, user_ctx };
 
 	ASSERT_EQ(rpc_introspect_handler(ctx, Span<const std::uint8_t>{},
 	                                 Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
@@ -665,7 +665,7 @@ TEST(Rpc, IntrospectMultipleFunctionsAndDifferentSpecs) {
 	std::size_t resp_len = 0u;
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
-	const RequestContext ctx{ NodeId(1u), mods, reply_opts, user_ctx };
+	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, user_ctx };
 
 	ASSERT_EQ(rpc_introspect_handler(ctx, Span<const std::uint8_t>{},
 	                                 Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
@@ -745,7 +745,7 @@ TEST(Rpc, IntrospectPaginationAndArgs) {
 	std::size_t resp_len = 0u;
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
-	const RequestContext ctx{ NodeId(1u), mods, reply_opts, user_ctx };
+	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, user_ctx };
 
 	{
 		Writer w(req_buf.data(), req_buf.size());
@@ -860,7 +860,7 @@ TEST(Rpc, IntrospectForcedPaginationByMsgSize) {
 	std::size_t resp_len = 0u;
 	SectionModifiers mods{};
 	ResponseOptions reply_opts{};
-	const RequestContext ctx{ NodeId(1u), mods, reply_opts, user_ctx };
+	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, user_ctx };
 
 	std::uint16_t offset = 0u;
 	std::uint16_t seen = 0u;

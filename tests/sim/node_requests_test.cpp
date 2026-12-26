@@ -28,7 +28,7 @@ namespace {
 	using Bytes = helpers::Span<const std::uint8_t>;
 
 	ResponseStatus echo_handler(Bytes payload, helpers::Span<std::uint8_t> out,
-	                            std::size_t& out_len, const RequestContext&) {
+	                            std::size_t& out_len, const RequestRxContext&) {
 		if (payload.size() > out.size()) {
 			out_len = 0u;
 			return ResponseStatus::error();
@@ -39,7 +39,7 @@ namespace {
 	}
 
 	ResponseStatus error_handler(Bytes, helpers::Span<std::uint8_t>, std::size_t& out_len,
-	                             const RequestContext&) {
+	                             const RequestRxContext&) {
 		out_len = 0u;
 		return ResponseStatus::error();
 	}
@@ -47,7 +47,7 @@ namespace {
 	std::size_t g_room = 0u; // output size last offered to fill_handler
 
 	ResponseStatus fill_handler(Bytes, helpers::Span<std::uint8_t> out, std::size_t& out_len,
-	                            const RequestContext&) {
+	                            const RequestRxContext&) {
 		g_room = out.size();
 		std::fill(out.begin(), out.end(), std::uint8_t{ 0x5Au });
 		out_len = out.size();
@@ -55,7 +55,7 @@ namespace {
 	}
 
 	ResponseStatus overclaim_handler(Bytes, helpers::Span<std::uint8_t> out, std::size_t& out_len,
-	                                 const RequestContext&) {
+	                                 const RequestRxContext&) {
 		out_len = out.size() + 1u; // claims too much without writing out of bounds
 		return ResponseStatus::ok();
 	}
@@ -284,7 +284,7 @@ namespace {
 	};
 
 	ResponseStatus huge_claim_handler(Bytes, helpers::Span<std::uint8_t>, std::size_t& out_len,
-	                                  const RequestContext&) {
+	                                  const RequestRxContext&) {
 		out_len = LICOM_MAX_MESSAGE * 2u;
 		return ResponseStatus::ok();
 	}
@@ -594,7 +594,7 @@ TEST_F(NodeReqResp, DuplicateRequestRunsHandlerOnlyOnce) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	int call_count = 0;
 	auto counting_handler = [](Bytes payload, helpers::Span<std::uint8_t> out,
-	                           std::size_t& out_len, const RequestContext& ctx) -> ResponseStatus {
+	                           std::size_t& out_len, const RequestRxContext& ctx) -> ResponseStatus {
 		++(*static_cast<int*>(ctx.user_ctx));
 		std::copy(payload.begin(), payload.end(), out.begin());
 		out_len = payload.size();
@@ -865,7 +865,7 @@ TEST_F(NodeReqResp, UnknownCriticalExtensionDropsAndNacksUnsupported) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	int calls = 0;
 	auto counting_handler = [](Bytes, helpers::Span<std::uint8_t>, std::size_t& out_len,
-	                           const RequestContext& ctx) -> ResponseStatus {
+	                           const RequestRxContext& ctx) -> ResponseStatus {
 		++(*static_cast<int*>(ctx.user_ctx));
 		out_len = 0u;
 		return ResponseStatus::ok();
@@ -903,7 +903,7 @@ TEST_F(NodeReqResp, AuxDataModifierPassedToEndpointAndScoped) {
 	} srv_cap;
 
 	auto aux_handler = [](Bytes, helpers::Span<std::uint8_t>, std::size_t& out_len,
-	                      const RequestContext& ctx) -> ResponseStatus {
+	                      const RequestRxContext& ctx) -> ResponseStatus {
 		auto* c = static_cast<Capture*>(ctx.user_ctx);
 		++c->call_count;
 		if (ctx.modifiers.has_modifier(types::ExtensionType::aux_data())) {
@@ -1027,7 +1027,7 @@ TEST_F(NodeReqResp, RequestOptionsSendsPrioAndAuxData) {
 	} srv_cap;
 
 	auto handler = [](Bytes payload, helpers::Span<std::uint8_t>, std::size_t& out_len,
-	                  const RequestContext& ctx) -> ResponseStatus {
+	                  const RequestRxContext& ctx) -> ResponseStatus {
 		auto* c = static_cast<Capture*>(ctx.user_ctx);
 		c->called = true;
 		c->payload.assign(payload.begin(), payload.end());

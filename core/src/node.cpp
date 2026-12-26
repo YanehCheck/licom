@@ -845,12 +845,12 @@ namespace licom {
 		}
 
 		if (entry != nullptr && entry->handler != nullptr) {
-			const PublishContext ctx{ pub.topic_id, sender, modifiers, entry->user_ctx };
+			const PublishRxContext ctx{ pub.topic_id, sender, modifiers, entry->user_ctx };
 			entry->handler(pub.payload, ctx);
 			return;
 		}
 		if (on_publish_ != nullptr) {
-			const PublishContext ctx{ pub.topic_id, sender, modifiers, on_publish_ctx_ };
+			const PublishRxContext ctx{ pub.topic_id, sender, modifiers, on_publish_ctx_ };
 			on_publish_(pub.payload, ctx);
 		}
 	}
@@ -1719,7 +1719,7 @@ namespace licom {
 	                          const state::SectionModifiers& modifiers) {
 		auto notify_control = [&]() {
 			if (modifiers.has_any() && on_control_modifiers_ != nullptr) {
-				const ControlContext ctx{
+				const ControlRxContext ctx{
 					section.type,
 					header.sender,
 					modifiers,
@@ -2076,7 +2076,7 @@ namespace licom {
 		ResponseOptions resp_opts{};
 		resp_opts.prio = header.priority;
 
-		RequestContext ctx{
+		RequestRxContext ctx{
 			header.sender,
 			handler_modifiers,
 			resp_opts,

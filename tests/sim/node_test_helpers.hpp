@@ -63,7 +63,7 @@ namespace licom::test {
 		std::vector<ReceivedPub> items{};
 
 		static void on_publish(helpers::Span<const std::uint8_t> payload,
-		                       const PublishContext& ctx) {
+		                       const PublishRxContext& ctx) {
 			auto* self = static_cast<PubCapture*>(ctx.user_ctx);
 			ReceivedPub rec{};
 			rec.topic = ctx.topic;

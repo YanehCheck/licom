@@ -25,7 +25,7 @@ namespace licom::state {
 	using RequestHandler = types::ResponseStatus (*)(helpers::Span<const std::uint8_t> payload,
 	                                                 helpers::Span<std::uint8_t> out_buf,
 	                                                 std::size_t& out_len,
-	                                                 const RequestContext& ctx);
+	                                                 const RequestRxContext& ctx);
 	/**
 	 * @brief Compile-time endpoint table entry
 	 * @details Scoped to a single ApplicationService; bind via Node::set_service_endpoints().
