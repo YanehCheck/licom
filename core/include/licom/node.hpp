@@ -13,13 +13,10 @@
 #include "licom/interfaces/random.hpp"
 #include "licom/interfaces/storage.hpp"
 #include "licom/interfaces/transport.hpp"
+#include "licom/rx_tx_context.hpp"
 #include "licom/state/endpoints.hpp"
 #include "licom/state/link_state.hpp"
 #include "licom/state/modifiers.hpp"
-#if LICOM_RX_QUEUE_SLOTS > 0
-#include "licom/state/rx_queue.hpp"
-#endif
-#include "licom/rx_tx_context.hpp"
 #include "licom/state/topics.hpp"
 #include "licom/status.hpp"
 #include "licom/types/base.hpp"
@@ -28,6 +25,13 @@
 #include "licom/types/pubsub.hpp"
 #include "licom/types/reason.hpp"
 #include "licom/wire/message.hpp"
+
+#if LICOM_RX_QUEUE_SLOTS > 0
+#include "licom/state/rx_queue.hpp"
+#endif
+#if LICOM_ENABLE_RPC
+#include "licom/services/rpc_client.hpp"
+#endif
 
 namespace licom {
 	/** @brief Peer lifecycle events emitted by Node. */
@@ -241,7 +245,7 @@ namespace licom {
 		// --- Service endpoint tables ---
 
 		/**
-		 * @brief Binds a compile-time endpoint table for the mandatory MESSAGE (srv=0) service.
+		 * @brief Binds an endpoint table for the mandatory MESSAGE (srv=0) service.
 		 * @note Prefer the LICOM_DEFINE_MESSAGE_ENDPOINTS() macro instead of calling this directly.
 		 */
 		void set_message_endpoints(helpers::Span<const state::EndpointEntry> table) {
@@ -249,7 +253,8 @@ namespace licom {
 		}
 #if LICOM_ENABLE_RPC
 		/**
-		 * @brief Binds a compile-time endpoint table for the RPC (srv=1) service.
+		 * @brief Binds an endpoint table for the RPC (srv=1) service.
+		 * @note Prefer the LICOM_DEFINE_RPC_ENDPOINTS() or LICOM_DEFINE_RPC_ENDPOINTS_EMPTY() macro instead of calling this directly.
 		 */
 		void set_rpc_endpoints(helpers::Span<const state::EndpointEntry> table) {
 			rpc_endpoints_ = table;
@@ -282,10 +287,10 @@ namespace licom {
 
 		// --- Messaging & Pub/Sub ---
 
-		/**
+	/**
 		 * @brief Sends a reliable unicast MESSAGE-service REQUEST and tracks it in the
 		 *        client transaction table with per-request callbacks.
-		 * @param timeout_ms Per-request timeout override (0 uses NodeConfig::request_timeout_ms).
+		 * @param opts Request options (timeout_ms == 0 uses NodeConfig::request_timeout_ms).
 		 * @return Status::Ok, Status::BadValue on invalid arguments/state, Status::NotFound if
 		 *         peer is unknown, Status::NoResources if the request/inflight table is full,
 		 *         or an encoding/transport error.
@@ -295,6 +300,99 @@ namespace licom {
 		                             state::ResponseCallback on_response,
 		                             state::RequestFailureCallback on_failure = nullptr,
 		                             const RequestOptions& opts = {});
+
+#if LICOM_ENABLE_RPC
+		/**
+		 * @brief Calls a remote RPC endpoint with default Options.
+		 * @tparam OnOk   Happy-path handler: `Fn(Ret...)` or `Fn(Ret..., const
+		 * ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler (`ResponseStatus`, `Span`, optional
+		 *                `const ResponseRxContext&`) or transport failure callback
+		 *                (`RequestFailureCallback`).
+		 * @tparam Third  Optional transport failure callback when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id     Target peer NodeId.
+		 * @param endpoint_id Target RPC endpoint ID.
+		 * @param args        Arguments encoded with SimpleArgs.
+		 * @return Status::Ok, an encoding error, or any error returned by request dispatch.
+		 */
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr, typename... Args>
+		[[nodiscard]] Status rpc_fast(types::NodeId dest_id, types::EndpointId endpoint_id,
+		                              const Args&... args) {
+			return rpc<OnOk, Second, Third>(dest_id, endpoint_id, RequestOptions{}, args...);
+		}
+
+		/**
+		 * @brief Calls a remote RPC (srv=1) endpoint with explicit @p opts.
+		 * @details Encodes @p args with SimpleArgs and dispatches a reliable unicast RPC request.
+		 *          @p Second and @p Third are disambiguated automatically by signature: app-level
+		 *          errors (`status != ok` or malformed reply) invoke the response-error handler,
+		 *          while NACKs/timeouts invoke the transport failure callback.
+		 * @tparam OnOk   Happy-path handler: `Fn(Ret...)` or `Fn(Ret..., const
+		 * ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler or `RequestFailureCallback`.
+		 * @tparam Third  Optional `RequestFailureCallback` when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id     Target peer NodeId.
+		 * @param endpoint_id Target RPC endpoint ID.
+		 * @param opts        Request options (priority, timing, security, timeout_ms, user_ctx).
+		 * @param args        Arguments encoded with SimpleArgs.
+		 * @return Status::Ok, an encoding error, or any error returned by send_request().
+		 */
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr, typename... Args>
+		[[nodiscard]] Status rpc(types::NodeId dest_id, types::EndpointId endpoint_id,
+		                         const RequestOptions& opts, const Args&... args) {
+			std::array<std::uint8_t, LICOM_MAX_MESSAGE> arg_buf{};
+			wire::Writer wire_out(arg_buf.data(), arg_buf.size());
+			simpleargs::ArgsWriter writer(wire_out);
+			const Status enc = services::encode_args(writer, args...);
+			if (enc != Status::Ok) {
+				return enc;
+			}
+			if (!writer.ok()) {
+				return Status::NoResources;
+			}
+			constexpr state::RequestFailureCallback on_fail =
+				services::pick_transport_handler<Second, Third>();
+			return send_request(types::ApplicationService::rpc(), dest_id, endpoint_id,
+			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
+			                    &services::rpc_response_thunk<OnOk, Second, Third>, on_fail,
+			                    opts);
+		}
+
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
+		[[nodiscard]] Status rpc_inspect(types::NodeId dest_id, const RequestOptions& opts,
+		                                 std::uint16_t start_index = 0u,
+		                                 std::uint16_t max_entries = 0u) {
+			std::array<std::uint8_t, 8u> arg_buf{};
+			wire::Writer wire_out(arg_buf.data(), arg_buf.size());
+			simpleargs::ArgsWriter writer(wire_out);
+
+			if (start_index > 0u || max_entries > 0u) {
+				writer.put(start_index);
+				if (max_entries > 0u) {
+					writer.put(max_entries);
+				}
+			}
+			if (!writer.ok()) {
+				return Status::NoResources;
+			}
+
+			constexpr state::RequestFailureCallback on_fail =
+				services::pick_transport_handler<Second, Third>();
+			return send_request(types::ApplicationService::rpc(), dest_id,
+			                    types::EndpointId(services::kRpcIntrospectionEndpointId),
+			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
+			                    &services::rpc_inspect_thunk<OnOk, Second, Third>, on_fail, opts);
+		}
+
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
+		[[nodiscard]] Status rpc_inspect_fast(types::NodeId dest_id, std::uint16_t start_index = 0u,
+		                                      std::uint16_t max_entries = 0u) {
+			return rpc_inspect<OnOk, Second, Third>(dest_id, RequestOptions{}, start_index,
+			                                        max_entries);
+		}
+#endif // LICOM_ENABLE_RPC
 
 		/**
 		 * @brief Sends a single-topic PUBLISH datagram.
@@ -307,13 +405,7 @@ namespace licom {
 		                             helpers::Span<const std::uint8_t> payload,
 		                             const PublishOptions& opts = {});
 
-		/**
-		 * @brief Sends a single-topic PUBLISH datagram.
-		 * @details Uses per-subscriber unicast when configured (or for a single tracked subscriber
-		 *          if enabled), otherwise sends via transport_.send_topic().
-		 * @return Status::Ok, or an encoding/transport error (with unicast fan-out, the last
-		 *         error).
-		 */
+		/** @brief Convenience overload sending a single PublishItem. */
 		[[nodiscard]] Status publish(const types::PublishItem& item,
 		                             const PublishOptions& opts = {}) {
 			return publish(item.topic, item.payload, opts);
@@ -345,7 +437,7 @@ namespace licom {
 		 *        and broadcasts SUBSCRIBE sections sharing @p opts.
 		 * @details Rolls back local subscription and group-join changes on failure so state stays
 		 *          consistent; splits across multiple datagrams if @p topics exceeds frame/MTU
-		 * limits.
+		 *          limits.
 		 * @note Intended for topics chosen at runtime. For a compile-time set, prefer
 		 *       LICOM_DEFINE_TOPICS() with subscribe_topics().
 		 * @return Status::Ok, Status::BadValue if @p topics is empty, Status::NoResources if the
@@ -519,6 +611,13 @@ namespace licom {
 		                         types::NackReason reason);
 		void fail_requests_for(types::NodeId peer);
 		void leave_all_topics();
+
+		[[nodiscard]] Status send_request(types::ApplicationService srv, types::NodeId dest_id,
+		                                  types::EndpointId endpoint_id,
+		                                  helpers::Span<const std::uint8_t> payload,
+		                                  state::ResponseCallback on_response,
+		                                  state::RequestFailureCallback on_failure,
+		                                  const RequestOptions& opts);
 
 		/**
 		 * @brief Sends a unicast RESPONSE (optionally piggybacking an ACK for @p ack_seq).

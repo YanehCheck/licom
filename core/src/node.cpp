@@ -409,8 +409,17 @@ namespace licom {
 	Status Node::request(types::NodeId dest_id, types::EndpointId endpoint_id,
 	                     helpers::Span<const std::uint8_t> payload,
 	                     state::ResponseCallback on_response,
-	                     state::RequestFailureCallback on_failure,
-	                     const RequestOptions& opts) {
+	                     state::RequestFailureCallback on_failure, const RequestOptions& opts) {
+		return send_request(types::ApplicationService::message(), dest_id, endpoint_id, payload,
+		                    on_response, on_failure, opts);
+	}
+
+	Status Node::send_request(types::ApplicationService srv, types::NodeId dest_id,
+	                          types::EndpointId endpoint_id,
+	                          helpers::Span<const std::uint8_t> payload,
+	                          state::ResponseCallback on_response,
+	                          state::RequestFailureCallback on_failure,
+	                          const RequestOptions& opts) {
 		if (dest_id.is_broadcast() || state_.self_id.is_broadcast() ||
 		    identity_state_ != IdentityState::Active) {
 			return Status::BadValue;
@@ -428,7 +437,7 @@ namespace licom {
 		wire::MessageBuilder builder(helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()));
 		const wire::CommonHeader hdr = make_header(dest_id, opts.prio, true);
 		wire::RequestSection req{};
-		req.srv = types::ApplicationService::message();
+		req.srv = srv;
 		req.tx_id = types::TransactionId(raw_tx_id);
 		req.endpoint_id = endpoint_id;
 		req.payload = payload;
@@ -478,10 +487,12 @@ namespace licom {
 		datagram = builder.written();
 #endif
 
-		const std::uint32_t eff_timeout = (opts.timeout_ms > 0u) ? opts.timeout_ms : cfg_.request_timeout_ms;
+		const std::uint32_t eff_timeout =
+			(opts.timeout_ms > 0u) ? opts.timeout_ms : cfg_.request_timeout_ms;
 		status = check_tx(status, datagram.size(), dest_id);
-		if (status != Status::Ok)
+		if (status != Status::Ok) {
 			return status;
+		}
 		status = state_.requests.insert(dest_id, raw_tx_id, hdr.sequence, req.srv.raw(),
 		                                clock_.now_ms() + eff_timeout, on_response, on_failure,
 		                                opts.user_ctx);
@@ -495,9 +506,6 @@ namespace licom {
 			return status;
 		}
 
-		if (opts.out_tx_id != nullptr) {
-			*opts.out_tx_id = types::TransactionId(raw_tx_id);
-		}
 		return Status::Ok;
 	}
 

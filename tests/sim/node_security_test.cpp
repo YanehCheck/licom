@@ -321,7 +321,7 @@ namespace {
 
 		void bind_echo(licom::Node& node, std::array<state::EndpointEntry, 1u>& slot,
 		               EchoState& st) {
-			slot[0] = DEFINE_MESSAGE_ENDPOINT(1u, echo_handler, &st);
+			slot[0] = LICOM_DEFINE_MESSAGE_ENDPOINT(1u, echo_handler, &st);
 			node.set_message_endpoints(helpers::Span<const state::EndpointEntry>(slot.data(), 1u));
 		}
 

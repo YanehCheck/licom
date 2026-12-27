@@ -1,5 +1,8 @@
 #pragma once
 
+#if LICOM_ENABLE_RPC || LICOM_ENABLE_PARAM || LICOM_ENABLE_DIAG || LICOM_ENABLE_LEASE ||           \
+	LICOM_ENABLE_OTA
+
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -264,3 +267,5 @@ namespace licom::simpleargs {
 	inline constexpr Type type_of_v = TypeOf<std::remove_cv_t<std::remove_reference_t<T>>>::value;
 
 } // namespace licom::simpleargs
+
+#endif

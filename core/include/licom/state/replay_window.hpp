@@ -4,6 +4,8 @@
 #include <limits>
 #include <type_traits>
 
+#if LICOM_ENABLE_SECURITY
+
 namespace licom::state {
 
 	/** @brief Result of checking a sequence number against a 32-entry sliding window. */
@@ -19,7 +21,7 @@ namespace licom::state {
 	 * @tparam SeqT Unsigned integer or WrapSequence-like type exposing raw() returning
 	 *              an unsigned integer (uint16_t or uint32_t).
 	 * Usage: call check(seq) first; only call accept(seq) after the message is validated
-	 * (e.g., after AEAD tag verification in Section 4.8.3).
+	 * (e.g., after AEAD tag verification).
 	 */
 	template <typename SeqT> class ReplayWindow {
 		using RawT = std::decay_t<decltype(std::declval<SeqT>().raw())>;
@@ -111,3 +113,5 @@ namespace licom::state {
 	};
 
 } // namespace licom::core
+
+#endif // LICOM_ENABLE_SECURITY

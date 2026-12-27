@@ -41,6 +41,7 @@ licom_add_test(sim_tests
   sim/node_timing_test.cpp
   sim/node_priority_test.cpp
   sim/node_security_test.cpp
+  sim/node_rpc_test.cpp
 )
 
 target_include_directories(sim_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

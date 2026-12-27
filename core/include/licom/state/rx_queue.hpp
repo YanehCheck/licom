@@ -1,5 +1,7 @@
 #pragma once
 
+#if LICOM_RX_QUEUE_SLOTS > 0
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -9,7 +11,6 @@
 #include "licom/types/base.hpp"
 
 namespace licom::state {
-#if LICOM_RX_QUEUE_SLOTS > 0
 	/** @brief What must be remembered about a received message until it is dispatched. */
 	struct RxMeta {
 		types::NodeId sender{};
@@ -258,5 +259,6 @@ namespace licom::state {
 		std::uint32_t next_order_ = 0u;
 		unsigned streak_ = 0u;
 	};
-#endif
 } // namespace licom::state
+
+#endif // LICOM_RX_QUEUE_SLOTS > 0

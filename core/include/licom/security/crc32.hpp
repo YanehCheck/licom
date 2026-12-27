@@ -1,13 +1,13 @@
 #pragma once
 
+#if LICOM_ENABLE_SECURITY && LICOM_ENABLE_SUITE_CRC32
+
 #include <cstddef>
 #include <cstdint>
 
 #include "licom/config.hpp"
 #include "licom/helpers/span.hpp"
 #include "licom/status.hpp"
-
-#if LICOM_ENABLE_SECURITY && LICOM_ENABLE_SUITE_CRC32
 
 namespace licom::security {
 

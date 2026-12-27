@@ -1,5 +1,7 @@
 #pragma once
 
+#if LICOM_ENABLE_SECURITY
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -9,8 +11,6 @@
 #include "licom/status.hpp"
 #include "licom/types/base.hpp"
 #include "licom/types/security.hpp"
-
-#if LICOM_ENABLE_SECURITY
 
 namespace licom::helpers {
 

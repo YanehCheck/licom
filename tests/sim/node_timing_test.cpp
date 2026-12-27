@@ -256,7 +256,7 @@ TEST_F(NodeTimingReqResp, RequestCarriesTimingBeforeRequest) {
 TEST_F(NodeTimingReqResp, ExplicitTimestampIsKept) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	clk.advance_ms(50u);
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
 	RequestOptions opts{};
 	opts.timestamp_us = 1234u;
 
@@ -268,7 +268,7 @@ TEST_F(NodeTimingReqResp, ExplicitTimestampIsKept) {
 
 TEST_F(NodeTimingReqResp, NoOptionsMeansNoTiming) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
 
 	ASSERT_EQ(request(), Status::Ok);
 	poll_both();
@@ -282,7 +282,7 @@ TEST_F(NodeTimingReqResp, NoOptionsMeansNoTiming) {
 
 TEST_F(NodeTimingReqResp, TransitEqualToDeadlineIsOnTime) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
 	RequestOptions opts{};
 	opts.delivery_deadline = Duration::milliseconds(10u);
 
@@ -297,7 +297,7 @@ TEST_F(NodeTimingReqResp, TransitEqualToDeadlineIsOnTime) {
 
 TEST_F(NodeTimingReqResp, LateRequestFailsOnClient) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
 	RequestOptions opts{};
 	opts.delivery_deadline = Duration::milliseconds(10u);
 
@@ -315,7 +315,7 @@ TEST_F(NodeTimingReqResp, LateRequestFailsOnClient) {
 
 TEST_F(NodeTimingReqResp, UnsynchronisedServerNacksEvenWithoutDelay) {
 	ASSERT_NO_FATAL_FAILURE(connect(false));
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
 	RequestOptions opts{};
 	opts.delivery_deadline = Duration::seconds(10u);
 
@@ -329,7 +329,7 @@ TEST_F(NodeTimingReqResp, UnsynchronisedServerNacksEvenWithoutDelay) {
 TEST_F(NodeTimingReqResp, DeadlineSurvivesMicrosecondWrap) {
 	clk.advance_ms(4294967u - clk.now_ms() - 5u); // ~5 ms before now_us() wraps.
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
 	RequestOptions opts{};
 	opts.delivery_deadline = Duration::milliseconds(100u);
 
@@ -342,7 +342,7 @@ TEST_F(NodeTimingReqResp, DeadlineSurvivesMicrosecondWrap) {
 
 TEST_F(NodeTimingReqResp, LateBestEffortIsDroppedSilently) {
 	ASSERT_NO_FATAL_FAILURE(connect_fake_client());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
 	inject(tr_cli, srv_addr, header(client_id, server_id, 100u, false), timestamp_now(),
 	       timing(TimingType::delivery_deadline(), Duration::milliseconds(10u)),
 	       request_section(1u));
@@ -356,7 +356,7 @@ TEST_F(NodeTimingReqResp, LateBestEffortIsDroppedSilently) {
 
 TEST_F(NodeTimingReqResp, RetransmissionOfLateMessageIsNackedAgain) {
 	ASSERT_NO_FATAL_FAILURE(connect_fake_client());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
 	const auto ts = timestamp_now();
 	const auto dl = timing(TimingType::delivery_deadline(), Duration::milliseconds(10u));
 	clk.advance_ms(11u);
@@ -371,7 +371,7 @@ TEST_F(NodeTimingReqResp, RetransmissionOfLateMessageIsNackedAgain) {
 
 TEST_F(NodeTimingReqResp, LateSectionDropsItselfAndTheRest) {
 	ASSERT_NO_FATAL_FAILURE(connect_fake_client());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
 	const auto ts = timestamp_now();
 	clk.advance_ms(11u);
 
@@ -395,7 +395,7 @@ TEST_F(NodeTimingReqResp, LateSectionDropsItselfAndTheRest) {
 
 TEST_F(NodeTimingReqResp, DeliveryDeadlineWithoutTimestampIsMalformed) {
 	ASSERT_NO_FATAL_FAILURE(connect_fake_client());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
 
 	// Nothing is dispatched, not even the valid section in front.
 	send_to_server(100u, request_section(1u),
@@ -409,7 +409,7 @@ TEST_F(NodeTimingReqResp, DeliveryDeadlineWithoutTimestampIsMalformed) {
 
 TEST_F(NodeTimingReqResp, DanglingTimingIsMalformed) {
 	ASSERT_NO_FATAL_FAILURE(connect_fake_client());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
 
 	send_to_server(100u, request_section(1u), timestamp_now());
 	ASSERT_EQ(server.poll(), Status::Ok);
@@ -420,7 +420,7 @@ TEST_F(NodeTimingReqResp, DanglingTimingIsMalformed) {
 
 TEST_F(NodeTimingReqResp, ReservedTimingTypeIsBadValue) {
 	ASSERT_NO_FATAL_FAILURE(connect_fake_client());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
 
 	send_to_server(100u, timing(TimingType(std::uint8_t{ 5u }), Duration::microseconds(1u)),
 	               request_section(1u));
@@ -434,7 +434,7 @@ TEST_F(NodeTimingReqResp, ReservedTimingTypeIsBadValue) {
 
 TEST_F(NodeTimingReqResp, ExecutionTimeCountsDownFromHandlerStart) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
 	g_probe.work_ms = 30u;
 	RequestOptions opts{};
 	opts.exec_deadline = Duration::milliseconds(100u);
@@ -450,7 +450,7 @@ TEST_F(NodeTimingReqResp, ExecutionTimeCountsDownFromHandlerStart) {
 
 TEST_F(NodeTimingReqResp, OverrunClampsToZeroAndIsNotEnforced) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
 	g_probe.work_ms = 150u;
 	RequestOptions opts{};
 	opts.exec_deadline = Duration::milliseconds(100u);
@@ -466,7 +466,7 @@ TEST_F(NodeTimingReqResp, OverrunClampsToZeroAndIsNotEnforced) {
 
 TEST_F(NodeTimingReqResp, ExecutionDeadlineInSeconds) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
 	RequestOptions opts{};
 	opts.exec_deadline = Duration::seconds(2u);
 
@@ -479,7 +479,7 @@ TEST_F(NodeTimingReqResp, ExecutionDeadlineInSeconds) {
 
 TEST_F(NodeTimingReqResp, LastDuplicateTimingWins) {
 	ASSERT_NO_FATAL_FAILURE(connect_fake_client());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
 
 	send_to_server(100u, timing(TimingType::execution_deadline(), Duration::milliseconds(100u)),
 	               timing(TimingType::execution_deadline(), Duration::milliseconds(20u)),
@@ -492,7 +492,7 @@ TEST_F(NodeTimingReqResp, LastDuplicateTimingWins) {
 
 TEST_F(NodeTimingReqResp, EachHandlerInABatchStartsItsOwnBudget) {
 	ASSERT_NO_FATAL_FAILURE(connect_fake_client());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, probe_handler));
 	g_probe.work_ms = 30u;
 	const auto exec = timing(TimingType::execution_deadline(), Duration::milliseconds(100u));
 

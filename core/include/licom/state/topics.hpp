@@ -57,8 +57,8 @@ namespace licom::state {
 } // namespace licom::state
 
 /**
- * @brief Declares a TopicEntry.
- * @param id_val Numeric topic ID (u16).
+ * @brief Declares a pub/sub TopicEntry.
+ * @param id_val Endpoint ID.
  * @param fn     TopicHandler function pointer.
  * @param ...    Optional user context pointer (defaults to nullptr).
  */
@@ -68,8 +68,8 @@ namespace licom::state {
 	}
 
 /**
- * @brief Declares a TopicEntry with a local update deadline and a violation handler.
- * @param id_val      Numeric topic ID (u16).
+ * @brief Declares a pub/sub TopicEntry with a local update deadline and a violation handler.
+ * @param id_val      Endpoint ID.
  * @param fn          TopicHandler function pointer.
  * @param deadline_ms Local deadline in milliseconds; 0 supervises only publisher deadlines.
  * @param violation   DeadlineViolationHandler function pointer.
@@ -80,12 +80,26 @@ namespace licom::state {
 	                                    (violation), ##__VA_ARGS__)
 
 /**
- * @brief Defines a compile-time topic table and binds it on @p node.
- * @note Binding does not subscribe; call Node::subscribe_topics() for that.
+ * @brief Builds a compile-time pub/sub topic table and binds it onto @p node via
+ * set_topic_handlers().
+ * @note  Binding does not subscribe; call Node::subscribe_topics() for that.
+ * @param node Target licom::Node instance.
+ * @param ...  One or more DEFINE_TOPIC_ENDPOINT(...) / DEFINE_TOPIC_ENDPOINT_WITH_DEADLINE(...)
+ * items.
  */
 #define LICOM_DEFINE_TOPIC_ENDPOINTS(node, ...)                                                    \
 	do {                                                                                           \
 		static constexpr ::licom::state::TopicEntry licom_topics_table_[] = { __VA_ARGS__ };       \
 		(node).set_topic_handlers(::licom::helpers::Span<const ::licom::state::TopicEntry>(        \
 			licom_topics_table_, sizeof(licom_topics_table_) / sizeof(licom_topics_table_[0])));   \
+	} while (0)
+
+/**
+ * @brief Binds an empty pub/sub topic table onto @p node.
+ * @param node Target licom::Node
+ * instance.
+ */
+#define LICOM_DEFINE_TOPIC_ENDPOINTS_EMPTY(node)                                                   \
+	do {                                                                                           \
+		(node).set_topic_handlers(::licom::helpers::Span<const ::licom::state::TopicEntry>{});     \
 	} while (0)

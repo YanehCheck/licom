@@ -1,5 +1,8 @@
 #pragma once
 
+#if LICOM_ENABLE_RPC || LICOM_ENABLE_PARAM || LICOM_ENABLE_DIAG || LICOM_ENABLE_LEASE ||           \
+	LICOM_ENABLE_OTA
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -213,3 +216,5 @@ namespace licom::simpleargs {
 	};
 
 } // namespace licom::simpleargs
+
+#endif

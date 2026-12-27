@@ -1,5 +1,7 @@
 #pragma once
 
+#if LICOM_ENABLE_RPC
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -22,7 +24,7 @@
 
 namespace licom::services {
 
-	/** @brief Reserved endpoint ID for RPC introspection (Spec §9). */
+	/** @brief Reserved endpoint ID for RPC introspection */
 	inline constexpr std::uint16_t kRpcIntrospectionEndpointId = 0xFFFFu;
 
 	/** @brief Wire metadata describing a single registered RPC endpoint for 0xFFFF introspection.
@@ -57,6 +59,24 @@ namespace licom::services {
 		template <typename R, typename... Args>
 		struct RpcFnTraits<R (*)(Args...) noexcept> : RpcFnTraits<R (*)(Args...)> {};
 
+		template <typename R, typename... Rest>
+		struct RpcFnTraits<R (*)(const RequestRxContext&, Rest...) noexcept>
+			: RpcFnTraits<R (*)(const RequestRxContext&, Rest...)> {};
+
+		template <typename R, typename... Args>
+		struct RpcFnTraits<R (&)(Args...)> : RpcFnTraits<R (*)(Args...)> {};
+
+		template <typename R, typename... Rest>
+		struct RpcFnTraits<R (&)(const RequestRxContext&, Rest...)>
+			: RpcFnTraits<R (*)(const RequestRxContext&, Rest...)> {};
+
+		template <typename R, typename... Args>
+		struct RpcFnTraits<R (&)(Args...) noexcept> : RpcFnTraits<R (*)(Args...)> {};
+
+		template <typename R, typename... Rest>
+		struct RpcFnTraits<R (&)(const RequestRxContext&, Rest...) noexcept>
+			: RpcFnTraits<R (*)(const RequestRxContext&, Rest...)> {};
+
 		template <typename T> struct IsSpan : std::false_type {};
 		template <typename T> struct IsSpan<helpers::Span<T>> : std::true_type {};
 
@@ -66,7 +86,25 @@ namespace licom::services {
 		template <typename T> struct IsTuple : std::false_type {};
 		template <typename... Ts> struct IsTuple<std::tuple<Ts...>> : std::true_type {};
 
-		// Compile-time SimpleArgs wire type spec builder (for 0xFFFF introspection) ---
+		template <typename T> struct SpanElem;
+		template <typename T> struct SpanElem<helpers::Span<T>> {
+			using type = std::remove_cv_t<T>;
+		};
+
+		template <typename... Ts> struct RpcSpecArray {
+			static constexpr std::size_t kSize = (rpc_spec_size<Ts>() + ... + 0u);
+			static constexpr std::array<std::uint8_t, kSize == 0u ? 1u : kSize> kBytes = []() {
+				std::array<std::uint8_t, kSize == 0u ? 1u : kSize> out{};
+				std::size_t pos = 0u;
+				((write_rpc_spec<Ts>(out.data() + pos), pos += rpc_spec_size<Ts>()), ...);
+				return out;
+			}();
+			static constexpr helpers::Span<const std::uint8_t> span() noexcept {
+				return helpers::Span<const std::uint8_t>(kBytes.data(), kSize);
+			}
+		};
+
+		// Compile-time SimpleArgs wire type spec builder (for 0xFFFF introspection)
 		template <typename T> constexpr std::uint8_t rpc_wire_tag() {
 			using D = std::decay_t<T>;
 			if constexpr (std::is_same_v<D, std::string_view>) {
@@ -88,25 +126,22 @@ namespace licom::services {
 
 		template <typename Tuple> struct TupleTypeSpec;
 		template <typename... Ts> struct TupleTypeSpec<std::tuple<Ts...>> {
-			static constexpr std::size_t kSize = sizeof...(Ts);
-			static constexpr std::uint8_t kTags[kSize > 0u ? kSize : 1u] = { (
-				rpc_wire_tag<Ts>())... };
-			static constexpr helpers::Span<const std::uint8_t> span() {
-				return kSize > 0u ? helpers::Span<const std::uint8_t>(kTags, kSize)
-				                  : helpers::Span<const std::uint8_t>{};
+			static constexpr helpers::Span<const std::uint8_t> span() noexcept {
+				return RpcSpecArray<Ts...>::span();
 			}
 		};
 
-		template <typename Ret> constexpr helpers::Span<const std::uint8_t> return_type_spec() {
-			using D = std::decay_t<Ret>;
+		template <typename R>
+		constexpr helpers::Span<const std::uint8_t> return_type_spec() noexcept {
+			using D = std::decay_t<R>;
 			if constexpr (std::is_void_v<D>) {
-				return {};
+				return helpers::Span<const std::uint8_t>{};
 			}
 			else if constexpr (IsTuple<D>::value) {
 				return TupleTypeSpec<D>::span();
 			}
 			else {
-				return TupleTypeSpec<std::tuple<D>>::span();
+				return RpcSpecArray<D>::span();
 			}
 		}
 
@@ -169,6 +204,46 @@ namespace licom::services {
 			(write_rpc_ret(w, std::get<Is>(t)), ...);
 		}
 
+template <typename T> constexpr std::size_t rpc_spec_size() noexcept {
+			using D = std::decay_t<T>;
+			if constexpr (std::is_same_v<D, std::string_view> ||
+			              std::is_same_v<D, helpers::Span<const std::uint8_t>>) {
+				return 1u;
+			}
+			else if constexpr (IsSpan<D>::value || std::is_same_v<D, simpleargs::ArrayView>) {
+				return 4u; // [ARRAY (0x0F), elem_tag, K_lo, K_hi]
+			}
+			else {
+				return 1u;
+			}
+		}
+
+		template <typename T> constexpr void write_rpc_spec(std::uint8_t* dst) noexcept {
+			using D = std::decay_t<T>;
+			if constexpr (std::is_same_v<D, std::string_view>) {
+				dst[0] = simpleargs::Type::str().raw();
+			}
+			else if constexpr (std::is_same_v<D, helpers::Span<const std::uint8_t>>) {
+				dst[0] = simpleargs::Type::bytes().raw();
+			}
+			else if constexpr (IsSpan<D>::value) {
+				using Elem = typename SpanElem<D>::type;
+				dst[0] = simpleargs::Type::array().raw(); // 0x0F
+				dst[1] = simpleargs::type_of_v<Elem>.raw();
+				dst[2] = 0u; // K_lo = 0 (unbounded)
+				dst[3] = 0u; // K_hi = 0
+			}
+			else if constexpr (std::is_same_v<D, simpleargs::ArrayView>) {
+				dst[0] = simpleargs::Type::array().raw();     // 0x0F
+				dst[1] = simpleargs::Type::void_type().raw(); // untyped / any elem
+				dst[2] = 0u;
+				dst[3] = 0u;
+			}
+			else {
+				dst[0] = simpleargs::type_of_v<D>.raw();
+			}
+		}
+
 		template <auto Fn, typename Tuple, std::size_t... Is>
 		inline decltype(auto) invoke_rpc_fn(const RequestRxContext& ctx, Tuple&& args,
 		                                    std::index_sequence<Is...>) {
@@ -182,9 +257,9 @@ namespace licom::services {
 		}
 
 		template <auto Fn>
-		inline types::ResponseStatus
-		rpc_thunk(const RequestRxContext& ctx, helpers::Span<const std::uint8_t> payload,
-		          helpers::Span<std::uint8_t> out_buf, std::size_t& out_len) {
+		inline types::ResponseStatus rpc_thunk(helpers::Span<const std::uint8_t> payload,
+		                                       helpers::Span<std::uint8_t> out_buf,
+		                                       std::size_t& out_len, const RequestRxContext& ctx) {
 			out_len = 0u;
 			if (simpleargs::ArgsReader::validate(payload) != Status::Ok) {
 				return types::ResponseStatus::bad_args();
@@ -230,6 +305,17 @@ namespace licom::services {
 		}
 
 		template <auto Fn>
+		inline types::ResponseStatus rpc_thunk_ctx(helpers::Span<const std::uint8_t> payload,
+		                                           helpers::Span<std::uint8_t> out_buf,
+		                                           std::size_t& out_len,
+		                                           const RequestRxContext& ctx) {
+			static_assert(RpcFnTraits<decltype(Fn)>::kTakesContext,
+			              "LICOM_DEFINE_RPC_ENDPOINT_*_CTX requires a handler taking "
+			              "const RequestRxContext& as its first parameter.");
+			return rpc_thunk<Fn>(payload, out_buf, out_len, ctx);
+		}
+
+		template <auto Fn>
 		constexpr RpcDescriptor make_rpc_descriptor(std::uint16_t id_val, std::string_view name) {
 			using Traits = RpcFnTraits<decltype(Fn)>;
 			return RpcDescriptor{
@@ -243,8 +329,9 @@ namespace licom::services {
 		}
 
 		inline types::ResponseStatus
-		rpc_introspect_handler(const RequestRxContext& ctx, helpers::Span<const std::uint8_t> payload,
-		                       helpers::Span<std::uint8_t> out_buf, std::size_t& out_len) {
+		rpc_introspect_handler(helpers::Span<const std::uint8_t> payload,
+		                       helpers::Span<std::uint8_t> out_buf, std::size_t& out_len,
+		                       const RequestRxContext& ctx) {
 			out_len = 0u;
 			const auto* table =
 				static_cast<const helpers::Span<const RpcDescriptor>*>(ctx.user_ctx);
@@ -333,8 +420,12 @@ namespace licom::services {
 
 } // namespace licom::services
 
-/** @brief Declares a fast RPC endpoint (piggybacked ACK/Response) with auto-generated thunk &
- * descriptor. Supports both plain `Fn(args...)` and `Fn(const RequestContext&, args...)`. */
+/**
+ * @brief Declares a fast RPC endpoint (piggybacked ACK/Response) with auto-generated thunk and
+ * descriptor. Supports both plain `Fn(args...)` and `Fn(const RequestRxContext&, args...)`.
+ * @param id_val Endpoint ID.
+ * @param fn     RPC handler function pointer.
+ */
 #define LICOM_DEFINE_RPC_ENDPOINT(id_val, fn)                                                      \
 	::licom::services::detail::RpcDef {                                                            \
 		::licom::state::EndpointEntry{ ::licom::types::EndpointId(id_val),                         \
@@ -343,8 +434,12 @@ namespace licom::services {
 			::licom::services::detail::make_rpc_descriptor<(fn)>((id_val), #fn)                    \
 	}
 
-/** @brief Declares a slow RPC endpoint (sends standalone ACK before dispatch) with auto-generated
- * thunk & descriptor. Supports both plain `Fn(args...)` and `Fn(const RequestContext&, args...)`.
+/**
+ * @brief Declares a slow RPC endpoint (sends standalone ACK before dispatching @p fn) with
+ * auto-generated thunk and descriptor. Useful for slower handlers or when ACK latency is critical.
+ * Supports both plain `Fn(args...)` and `Fn(const RequestRxContext&, args...)`.
+ * @param id_val Endpoint ID.
+ * @param fn     RPC handler function pointer.
  */
 #define LICOM_DEFINE_RPC_ENDPOINT_SLOW(id_val, fn)                                                 \
 	::licom::services::detail::RpcDef {                                                            \
@@ -354,29 +449,39 @@ namespace licom::services {
 			::licom::services::detail::make_rpc_descriptor<(fn)>((id_val), #fn)                    \
 	}
 
-/** @brief Declares a fast RPC endpoint with an explicit `user_ctx` pointer passed in
- * `RequestContext`. */
-#define LICOM_DEFINE_RPC_ENDPOINT_CTX(id_val, fn, user_ctx)                                        \
+/**
+ * @brief Declares a fast RPC endpoint (piggybacked ACK/Response) whose handler takes
+ * `const RequestRxContext&` as its first parameter (e.g., to inspect timing modifiers).
+ * @param id_val Endpoint ID.
+ * @param fn     RPC handler function pointer `Fn(const RequestRxContext&, args...)`.
+ */
+#define LICOM_DEFINE_RPC_ENDPOINT_CTX(id_val, fn)                                                  \
 	::licom::services::detail::RpcDef {                                                            \
 		::licom::state::EndpointEntry{ ::licom::types::EndpointId(id_val),                         \
-			                           &::licom::services::detail::rpc_thunk<(fn)>, (user_ctx),    \
+			                           &::licom::services::detail::rpc_thunk_ctx<(fn)>, nullptr,   \
 			                           false },                                                    \
 			::licom::services::detail::make_rpc_descriptor<(fn)>((id_val), #fn)                    \
 	}
 
-/** @brief Declares a slow RPC endpoint with an explicit `user_ctx` pointer passed in
- * `RequestContext`. */
-#define LICOM_DEFINE_RPC_ENDPOINT_SLOW_CTX(id_val, fn, user_ctx)                                   \
+/**
+ * @brief Declares a slow RPC endpoint (sends standalone ACK before dispatching @p fn) whose
+ * handler takes `const RequestRxContext&` as its first parameter.
+ * @param id_val Endpoint ID.
+ * @param fn     RPC handler function pointer `Fn(const RequestRxContext&, args...)`.
+ */
+#define LICOM_DEFINE_RPC_ENDPOINT_SLOW_CTX(id_val, fn)                                             \
 	::licom::services::detail::RpcDef {                                                            \
 		::licom::state::EndpointEntry{ ::licom::types::EndpointId(id_val),                         \
-			                           &::licom::services::detail::rpc_thunk<(fn)>, (user_ctx),    \
+			                           &::licom::services::detail::rpc_thunk_ctx<(fn)>, nullptr,   \
 			                           true },                                                     \
 			::licom::services::detail::make_rpc_descriptor<(fn)>((id_val), #fn)                    \
 	}
 
 /**
- * @brief Builds the RPC endpoint table AND the 0xFFFF introspection descriptor table, then binds
- *        both onto @p node via set_rpc_endpoints().
+ * @brief Builds the RPC endpoint table and the 0xFFFF introspection descriptor table, then
+ * binds both onto @p node via set_rpc_endpoints().
+ * @param node Target licom::Node instance.
+ * @param ...  One or more LICOM_DEFINE_RPC_ENDPOINT*(...) items.
  */
 #define LICOM_DEFINE_RPC_ENDPOINTS(node, ...)                                                      \
 	do {                                                                                           \
@@ -407,3 +512,23 @@ namespace licom::services {
 		(node).set_rpc_endpoints(::licom::helpers::Span<const ::licom::state::EndpointEntry>(      \
 			licom_rpc_entries_.data(), licom_rpc_entries_.size()));                                \
 	} while (0)
+
+/**
+ * @brief Binds an empty RPC endpoint table with only the 0xFFFF introspection endpoint onto @p
+ * node.
+ * @param node Target licom::Node instance.
+ */
+#define LICOM_DEFINE_RPC_ENDPOINTS_EMPTY(node)                                                     \
+	do {                                                                                           \
+		static constexpr ::licom::helpers::Span<const ::licom::services::RpcDescriptor>            \
+			licom_rpc_desc_span_{};                                                                \
+		static constexpr ::licom::state::EndpointEntry licom_rpc_entries_[] = {                    \
+			::licom::state::EndpointEntry{                                                         \
+				::licom::types::EndpointId(::licom::services::kRpcIntrospectionEndpointId),        \
+				&::licom::services::detail::rpc_introspect_handler,                                \
+				const_cast<void*>(static_cast<const void*>(&licom_rpc_desc_span_)), false },       \
+		};                                                                                         \
+		(node).set_rpc_endpoints(                                                                  \
+			::licom::helpers::Span<const ::licom::state::EndpointEntry>(licom_rpc_entries_, 1u));  \
+	} while (0)
+#endif

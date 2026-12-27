@@ -250,7 +250,7 @@ TEST_F(NodePriority, RequestAndResponsePassThroughBothQueues) {
 	ASSERT_EQ(rx.advertise(60u), Status::Ok);
 	ASSERT_EQ(client.poll(), Status::Ok);
 	drain();
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(rx, DEFINE_MESSAGE_ENDPOINT(1u, echo));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(rx, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, echo));
 	bool answered = false;
 	const auto on_response = [](ResponseStatus, Bytes,
 	                            const ResponseRxContext& ctx) { *static_cast<bool*>(ctx.user_ctx) = true; };

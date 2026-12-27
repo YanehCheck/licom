@@ -1,5 +1,7 @@
 #pragma once
 
+#if LICOM_ENABLE_SECURITY
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -125,3 +127,5 @@ namespace licom::security {
 		auto& licom_ks_ref_ = (store);                                                             \
 		__VA_ARGS__                                                                                \
 	} while (0)
+
+#endif // LICOM_ENABLE_SECURITY

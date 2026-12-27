@@ -295,7 +295,7 @@ namespace {
 
 TEST_F(NodeReqResp, EchoRoundTrip) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 	const std::array<std::uint8_t, 4u> data{ 0xDEu, 0xADu, 0xBEu, 0xEFu };
 
 	ASSERT_EQ(request(as_bytes(data)), Status::Ok);
@@ -307,7 +307,7 @@ TEST_F(NodeReqResp, EchoRoundTrip) {
 
 TEST_F(NodeReqResp, ZeroLengthPayloadRoundTrip) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 
 	ASSERT_EQ(request(Bytes{}), Status::Ok);
 	poll_both();
@@ -318,7 +318,7 @@ TEST_F(NodeReqResp, ZeroLengthPayloadRoundTrip) {
 
 TEST_F(NodeReqResp, ErrorResponseRoundTrip) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, error_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, error_handler));
 	const std::array<std::uint8_t, 2u> data{ 0x01u, 0x02u };
 
 	ASSERT_EQ(request(as_bytes(data)), Status::Ok);
@@ -341,7 +341,7 @@ TEST_F(NodeReqResp, TwoClientsSendToServerBothSucceed) {
 	ASSERT_EQ(client_b.advertise(60u), Status::Ok);
 	poll_both();
 	ASSERT_EQ(client_b.poll(), Status::Ok);
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 
 	const std::array<std::uint8_t, 3u> data_a{ 0xAAu, 0x01u, 0x02u };
 	const std::array<std::uint8_t, 3u> data_b{ 0xBBu, 0x03u, 0x04u };
@@ -429,7 +429,7 @@ TEST_F(NodeReqResp, ExceedClientMaxRequestsReturnsNoResources) {
 
 TEST_F(NodeReqResp, UnknownEndpointReturnsNotFoundNack) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 	const std::array<std::uint8_t, 1u> data{ 0x42u };
 
 	ASSERT_EQ(request(as_bytes(data), 99u), Status::Ok);
@@ -452,7 +452,7 @@ TEST_F(NodeReqResp, NoEndpointsRegisteredReturnsNotFoundNack) {
 
 TEST_F(NodeReqResp, PermanentNackDoesNotRetry) {
 	ASSERT_NO_FATAL_FAILURE(connect(1000u));
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 	const std::array<std::uint8_t, 2u> data{ 0x11u, 0x22u };
 
 	ASSERT_EQ(request(as_bytes(data), 99u), Status::Ok);
@@ -583,7 +583,7 @@ TEST_F(NodeReqResp, FullyDroppedRequestFailsOnMaxRetries) {
 
 TEST_F(NodeReqResp, DroppedRequestSucceedsOnThirdAttempt) {
 	ASSERT_NO_FATAL_FAILURE(connect(5000u));
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 	const std::array<std::uint8_t, 2u> data{ 0xBEu, 0xEFu };
 
 	net.drop_next(2u); // initial send and first retry
@@ -629,7 +629,7 @@ TEST_F(NodeReqResp, DuplicateRequestRunsHandlerOnlyOnce) {
 
 TEST_F(NodeReqResp, DroppedResponseDuplicateRetryGetsAck) {
 	ASSERT_NO_FATAL_FAILURE(connect(500u));
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 	const std::array<std::uint8_t, 2u> data{ 0x55u, 0xAAu };
 	ASSERT_EQ(request(as_bytes(data)), Status::Ok);
 
@@ -696,7 +696,7 @@ TEST_F(NodeReqResp, ServerLeaveClearsPendingRequests) {
 
 TEST_F(NodeReqResp, DefaultEndpointPiggybacksAckAndResponse) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 	const std::array<std::uint8_t, 2u> data{ 0xAAu, 0xBBu };
 	ASSERT_EQ(request(as_bytes(data)), Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
@@ -713,7 +713,7 @@ TEST_F(NodeReqResp, DefaultEndpointPiggybacksAckAndResponse) {
 
 TEST_F(NodeReqResp, SlowEndpointSendsSeparateAckBeforeResponse) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT_SLOW(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_ENDPOINT_SLOW(1u, echo_handler));
 	const std::array<std::uint8_t, 2u> data{ 0xCCu, 0xDDu };
 	ASSERT_EQ(request(as_bytes(data)), Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
@@ -733,7 +733,7 @@ TEST_F(NodeReqResp, SlowEndpointSendsSeparateAckBeforeResponse) {
 
 TEST_F(NodeReqResp, PiggybackedAckReducesResponseRoom) {
 	ASSERT_NO_FATAL_FAILURE(connect(2000u, 64u));
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, fill_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, fill_handler));
 	ASSERT_EQ(request(Bytes{}), Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 
@@ -747,7 +747,7 @@ TEST_F(NodeReqResp, PiggybackedAckReducesResponseRoom) {
 
 TEST_F(NodeReqResp, SeparateAckLeavesMoreResponseRoom) {
 	ASSERT_NO_FATAL_FAILURE(connect(2000u, 64u));
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT_SLOW(1u, fill_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_ENDPOINT_SLOW(1u, fill_handler));
 	ASSERT_EQ(request(Bytes{}), Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 
@@ -762,7 +762,7 @@ TEST_F(NodeReqResp, SeparateAckLeavesMoreResponseRoom) {
 
 TEST_F(NodeReqResp, OverclaimedResponseLengthIsNotSent) {
 	ASSERT_NO_FATAL_FAILURE(connect(2000u, 64u));
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, overclaim_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, overclaim_handler));
 
 	ASSERT_EQ(request(Bytes{}), Status::Ok);
 	poll_both();
@@ -837,7 +837,7 @@ TEST_F(NodeReqResp, RequestFromLeaveCallbackIsRejected) {
 
 TEST_F(NodeReqResp, HugeClaimedResponseLengthIsContained) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, huge_claim_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, huge_claim_handler));
 
 	ASSERT_EQ(request(Bytes{}), Status::Ok);
 	poll_both();
@@ -848,7 +848,7 @@ TEST_F(NodeReqResp, HugeClaimedResponseLengthIsContained) {
 
 TEST_F(NodeReqResp, UnknownNonCriticalExtensionBeforeRequestIsSkipped) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 
 	auto hdr = header(client_id, server_id, 10u);
 	hdr.epoch = client.state().self_epoch;
