@@ -14,10 +14,7 @@ namespace licom::state {
 	/**
 	 * @brief Handler for an incoming PUBLISH on one topic.
 	 * @param topic    Topic the data was published on.
-	 * @param sender   NodeId of the publisher.
-	 * @param payload  Non-owning view of the payload, valid only during the call.
-	 * @param user_ctx Optional user pointer from TopicEntry::user_ctx.
-	 * @param modifiers Control modifiers for the publish message.
+	 * @param user_ctx Context containing metadata and options for the incoming publish.
 	 */
 	using TopicHandler = void (*)(helpers::Span<const std::uint8_t> payload,
 	                              const PublishRxContext& ctx);
@@ -58,24 +55,24 @@ namespace licom::state {
 
 /**
  * @brief Declares a pub/sub TopicEntry.
- * @param id_val Endpoint ID.
+ * @param id_val Topic ID.
  * @param fn     TopicHandler function pointer.
  * @param ...    Optional user context pointer (defaults to nullptr).
  */
-#define DEFINE_TOPIC_ENDPOINT(id_val, fn, ...)                                                     \
+#define LICOM_DEFINE_TOPIC_ENDPOINT(id_val, fn, ...)                                                     \
 	::licom::state::TopicEntry {                                                                   \
 		::licom::types::TopicId(id_val), (fn), ##__VA_ARGS__                                       \
 	}
 
 /**
  * @brief Declares a pub/sub TopicEntry with a local update deadline and a violation handler.
- * @param id_val      Endpoint ID.
+ * @param id_val      Topic ID.
  * @param fn          TopicHandler function pointer.
  * @param deadline_ms Local deadline in milliseconds; 0 supervises only publisher deadlines.
  * @param violation   DeadlineViolationHandler function pointer.
  * @param ...         Optional user context pointer (defaults to nullptr).
  */
-#define DEFINE_TOPIC_ENDPOINT_WITH_DEADLINE(id_val, fn, deadline_ms, violation, ...)               \
+#define LICOM_DEFINE_TOPIC_ENDPOINT_WITH_DEADLINE(id_val, fn, deadline_ms, violation, ...)               \
 	::licom::state::make_deadline_topic(::licom::types::TopicId(id_val), (fn), (deadline_ms),      \
 	                                    (violation), ##__VA_ARGS__)
 
@@ -96,8 +93,7 @@ namespace licom::state {
 
 /**
  * @brief Binds an empty pub/sub topic table onto @p node.
- * @param node Target licom::Node
- * instance.
+ * @param node Target licom::Node instance.
  */
 #define LICOM_DEFINE_TOPIC_ENDPOINTS_EMPTY(node)                                                   \
 	do {                                                                                           \

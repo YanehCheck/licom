@@ -1,4 +1,8 @@
 #pragma once
+
+#include <cstddef>
+#include <cstdint>
+
 // Build configuration. CMake (or ESP-IDF's build) defines these as PUBLIC compile
 // definitions; the defaults below apply when nothing is defined.
 
@@ -6,9 +10,10 @@
 #define LICOM_VERSION_MINOR 0
 #define LICOM_VERSION_PATCH 0
 
-#define LIBRARY_VERSION_MAJOR LICOM_VERSION_MAJOR
-#define LIBRARY_VERSION_MINOR 0
-#define LIBRARY_VERSION_PATCH 0
+
+#define LICOM_LIBRARY_VERSION_MAJOR LICOM_VERSION_MAJOR
+#define LICOM_LIBRARY_VERSION_MINOR 0
+#define LICOM_LIBRARY_VERSION_PATCH 0
 
 // ---- Volatile storage ----------------------------------------
 
@@ -140,17 +145,15 @@
 #endif
 
 // ---- typed constants --------------------------------------------------------
-#include <cstddef>
-#include <cstdint>
 
-namespace licom {
+namespace licom::config {
 	inline constexpr std::uint8_t kProtocolVersionMajor = LICOM_VERSION_MAJOR;
 	inline constexpr std::uint8_t kProtocolVersionMinor = LICOM_VERSION_MINOR;
 	inline constexpr std::uint8_t kProtocolVersionPatch = LICOM_VERSION_PATCH;
 
-	inline constexpr std::uint32_t kLibraryVersionMajor = LIBRARY_VERSION_MAJOR;
-	inline constexpr std::uint32_t kLibraryVersionMinor = LIBRARY_VERSION_MINOR;
-	inline constexpr std::uint32_t kLibraryVersionPatch = LIBRARY_VERSION_PATCH;
+	inline constexpr std::uint32_t kLibraryVersionMajor = LICOM_LIBRARY_VERSION_MAJOR;
+	inline constexpr std::uint32_t kLibraryVersionMinor = LICOM_LIBRARY_VERSION_MINOR;
+	inline constexpr std::uint32_t kLibraryVersionPatch = LICOM_LIBRARY_VERSION_PATCH;
 
 	inline constexpr std::size_t kMinMessageSize = 64;
 	inline constexpr std::size_t kMaxPeers = LICOM_MAX_PEERS;

@@ -166,7 +166,7 @@ namespace licom::wire {
 		inline static constexpr std::uint8_t kSectionTypeBits = 0x30u;
 
 		/** @brief Protocol major version (3 bits, 0..7). */
-		std::uint8_t ver = kProtocolVersionMajor;
+		std::uint8_t ver = config::kProtocolVersionMajor;
 
 		/** @brief TTL unit flag: true for seconds (U=1), false for milliseconds (U=0). */
 		bool ttl_in_seconds = false;

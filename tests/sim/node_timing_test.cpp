@@ -75,7 +75,7 @@ namespace {
 			self->modifiers = ctx.modifiers;
 		}
 
-		static void on_failure(NackReason reason, const RequestFailureRxContext& ctx) {
+		static void on_failure(NackReason reason, const RequestFailureContext& ctx) {
 			auto* self = static_cast<RespCapture*>(ctx.user_ctx);
 			++self->failures;
 			self->fail_reason = reason;
@@ -639,8 +639,8 @@ namespace {
 		}
 
 		void subscribe() {
-			LICOM_DEFINE_TOPIC_ENDPOINTS(server, DEFINE_TOPIC_ENDPOINT(kTopicA, sample_handler),
-			                             DEFINE_TOPIC_ENDPOINT(kTopicB, sample_handler));
+			LICOM_DEFINE_TOPIC_ENDPOINTS(server, LICOM_DEFINE_TOPIC_ENDPOINT(kTopicA, sample_handler),
+			                             LICOM_DEFINE_TOPIC_ENDPOINT(kTopicB, sample_handler));
 			server.set_deadline_miss_handler(&Misses::on_miss, &misses);
 			ASSERT_EQ(server.subscribe_topics(), Status::Ok);
 		}
@@ -880,7 +880,7 @@ namespace {
 			g_violations.clear();
 			ASSERT_NO_FATAL_FAILURE(connect());
 			LICOM_DEFINE_TOPIC_ENDPOINTS(
-				server, DEFINE_TOPIC_ENDPOINT_WITH_DEADLINE(kTopicA, sample_handler, 100u,
+				server, LICOM_DEFINE_TOPIC_ENDPOINT_WITH_DEADLINE(kTopicA, sample_handler, 100u,
 			                                                violation_handler));
 			server.set_deadline_miss_handler(&Misses::on_miss, &misses);
 			ASSERT_EQ(server.subscribe_topics(), Status::Ok);
@@ -1003,7 +1003,7 @@ TEST_F(NodeTimingPubSubLocalDeadline, CombinedTimelineWithTwoPublishers) {
 	// Subscriber with a 100 ms local deadline on topic A.
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_TOPIC_ENDPOINTS(server,
-	                             DEFINE_TOPIC_ENDPOINT_WITH_DEADLINE(kTopicA, sample_handler, 100u,
+	                             LICOM_DEFINE_TOPIC_ENDPOINT_WITH_DEADLINE(kTopicA, sample_handler, 100u,
 	                                                                 logging_violation_handler));
 	server.set_deadline_miss_handler(&Misses::on_miss, &misses);
 	ASSERT_EQ(server.subscribe_topics(), Status::Ok);

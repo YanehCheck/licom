@@ -348,8 +348,8 @@ TEST_F(NodeRxPipeline, ReorderDupDelayExactlyOnce) {
 	ASSERT_NO_FATAL_FAILURE(init_pair(TopicId(9u)));
 	ASSERT_NO_FATAL_FAILURE(seed_peer(NodeId(1u), a.state().self_epoch));
 
-	const std::size_t count = (kRxEvictOnFull && kRxQueueSlots > 0u)
-	                              ? std::min<std::size_t>(8u, kRxQueueSlots - kRxRealtimeReserved)
+	const std::size_t count = (config::kRxEvictOnFull && config::kRxQueueSlots > 0u)
+			? std::min<std::size_t>(8u, config::kRxQueueSlots - config::kRxRealtimeReserved)
 	                              : 8u;
 	for (std::size_t i = 0u; i < count; ++i) {
 		const std::array<std::uint8_t, 1u> pl{ static_cast<std::uint8_t>(i) };

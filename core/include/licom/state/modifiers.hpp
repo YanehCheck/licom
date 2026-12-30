@@ -26,7 +26,7 @@ namespace licom::state {
 	 */
 	class SectionModifiers {
 	public:
-		static constexpr std::size_t kMaxExtensions = kMaxExtensionsPerSection;
+		static constexpr std::size_t kMaxExtensions = config::kMaxExtensionsPerSection;
 
 		/** @brief Returns true if any modifier is attached. */
 		[[nodiscard]] constexpr bool has_any() const noexcept {

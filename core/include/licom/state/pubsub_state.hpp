@@ -14,7 +14,7 @@ namespace licom::state {
 	/** @brief Fixed-capacity set of topics this node is locally subscribed to. */
 	class SubscriptionSet {
 	public:
-		inline static constexpr std::size_t kCapacity = kMaxSubscriptions;
+		inline static constexpr std::size_t kCapacity = config::kMaxSubscriptions;
 
 		constexpr SubscriptionSet() = default;
 

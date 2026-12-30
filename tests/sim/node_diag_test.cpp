@@ -179,7 +179,7 @@ namespace {
 		g_cap.tx_id = ctx.tx_id;
 	}
 
-	void on_net_err(NackReason reason, const RequestFailureRxContext& ctx) {
+	void on_net_err(NackReason reason, const RequestFailureContext& ctx) {
 		g_cap.got_net_err = true;
 		g_cap.fail_reason = reason;
 		g_cap.peer = ctx.dest;
@@ -367,8 +367,8 @@ TEST_F(NodeDiag, VersionReportsProtocolAndFirmwareMetadata) {
 	EXPECT_TRUE(g_cap.got_ok);
 	EXPECT_EQ(g_cap.peer, server_id);
 	EXPECT_EQ(g_cap.srv, ApplicationService::diagnostics());
-	EXPECT_EQ(g_cap.version_val.protocol_major, kProtocolVersionMajor);
-	EXPECT_EQ(g_cap.version_val.protocol_minor, kProtocolVersionMinor);
+	EXPECT_EQ(g_cap.version_val.protocol_major, config::kProtocolVersionMajor);
+	EXPECT_EQ(g_cap.version_val.protocol_minor, config::kProtocolVersionMinor);
 	EXPECT_EQ(g_cap.version_val.firmware_version, 0x01020304u);
 	EXPECT_EQ(g_cap.version_val.build_hash, 0xCAFEBABEu);
 	expect_idle();
@@ -444,10 +444,10 @@ TEST_F(NodeDiag, CountersReflectTxRxRetriesDuplicatesNacksAndTimeouts) {
 	ASSERT_EQ(server.poll(), Status::Ok);
 	ASSERT_EQ(client.poll(), Status::Ok);
 
-	EXPECT_GE(server.diag_counters().nacks_sent, 1u);
-	EXPECT_GE(client.diag_counters().nacks_received, 1u);
-	EXPECT_GE(server.diag_counters().rx_messages, 1u);
-	EXPECT_GE(client.diag_counters().tx_messages, 1u);
+	EXPECT_GE(server.local_diag_counters().nacks_sent, 1u);
+	EXPECT_GE(client.local_diag_counters().nacks_received, 1u);
+	EXPECT_GE(server.local_diag_counters().rx_messages, 1u);
+	EXPECT_GE(client.local_diag_counters().tx_messages, 1u);
 
 	// 2. Duplicate suppression on server
 	const std::array<std::uint8_t, 2u> ping{ 0x01u, 0x02u };
@@ -461,7 +461,7 @@ TEST_F(NodeDiag, CountersReflectTxRxRetriesDuplicatesNacksAndTimeouts) {
 		ASSERT_EQ(server.poll(), Status::Ok);
 		ASSERT_EQ(client.poll(), Status::Ok);
 	}
-	EXPECT_GE(server.diag_counters().duplicates_suppressed, 1u);
+	EXPECT_GE(server.local_diag_counters().duplicates_suppressed, 1u);
 
 	// 3. Query server counters over DIAG COUNTERS (0x0002)
 	g_cap.reset();
@@ -480,7 +480,7 @@ TEST_F(NodeDiag, CountersReflectTxRxRetriesDuplicatesNacksAndTimeouts) {
 	clk.advance_ms(400u); // server never polled
 	client.tick();
 	EXPECT_TRUE(g_cap.got_net_err);
-	EXPECT_GE(client.diag_counters().request_timeouts, 1u);
+	EXPECT_GE(client.local_diag_counters().request_timeouts, 1u);
 	expect_idle();
 }
 
@@ -567,7 +567,7 @@ TEST_F(NodeDiag, DroppedFirstRequestRetriesAndSucceeds) {
 	EXPECT_TRUE(g_cap.got_ok);
 	EXPECT_FALSE(g_cap.got_app_err);
 	EXPECT_FALSE(g_cap.got_net_err);
-	EXPECT_GE(client.diag_counters().retransmissions, 1u);
+	EXPECT_GE(client.local_diag_counters().retransmissions, 1u);
 	expect_idle();
 }
 
@@ -645,15 +645,15 @@ TEST_F(NodeDiag, DuplicateResetRunsCallbackOnlyOnce) {
 	ASSERT_EQ(server.poll(), Status::Ok); // now hits dup_window -> Duplicate -> increments counter
 
 	EXPECT_EQ(g_reset_calls, 1);
-	EXPECT_GE(server.diag_counters().duplicates_suppressed, 1u);
+	EXPECT_GE(server.local_diag_counters().duplicates_suppressed, 1u);
 
 	EXPECT_EQ(g_reset_calls, 1);
-	EXPECT_GE(server.diag_counters().duplicates_suppressed, 1u);
+	EXPECT_GE(server.local_diag_counters().duplicates_suppressed, 1u);
 }
 
 TEST_F(NodeDiag, InvalidFrameIncrementsRxDroppedInvalid) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	const auto before = server.diag_counters().rx_dropped_invalid;
+	const auto before = server.local_diag_counters().rx_dropped_invalid;
 
 	// Truncated garbage frame smaller than CommonHeader
 	const std::array<std::uint8_t, 3u> garbage{ 0xFFu, 0x00u, 0xAAu };
@@ -661,18 +661,18 @@ TEST_F(NodeDiag, InvalidFrameIncrementsRxDroppedInvalid) {
 	          Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 
-	EXPECT_GT(server.diag_counters().rx_dropped_invalid, before);
+	EXPECT_GT(server.local_diag_counters().rx_dropped_invalid, before);
 }
 
 TEST_F(NodeDiag, ExceedMaxRequestsIncrementsResourceDrops) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	const auto before = client.diag_counters().resource_drops;
+	const auto before = client.local_diag_counters().resource_drops;
 
-	for (std::size_t i = 0u; i < kMaxRequests; ++i) {
+	for (std::size_t i = 0u; i < config::kMaxRequests; ++i) {
 		ASSERT_EQ((client.diag_status<on_status_ok>(server_id)), Status::Ok);
 	}
 	EXPECT_EQ((client.diag_status<on_status_ok>(server_id)), Status::NoResources);
-	EXPECT_GE(client.diag_counters().resource_drops, before + 1u);
+	EXPECT_GE(client.local_diag_counters().resource_drops, before + 1u);
 }
 
 TEST_F(NodeDiag, OversizedEchoPayloadFailsLocallyWithTooLarge) {
@@ -723,9 +723,8 @@ TEST_F(NodeDiag, TwoArgAppErrOnlyIgnoresTransportError) {
 TEST_F(NodeDiag, MalformedStatusCountersVersionRepliesTriggerAppError) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	const std::array<std::uint8_t, 2u> junk{ 0xFFu, 0xFEu };
-	ResponseRxContext ctx{};
-	ctx.sender = server_id;
-	ctx.srv = ApplicationService::diagnostics();
+	state::SectionModifiers empty_mods{};
+	ResponseRxContext ctx{ server_id, ApplicationService::diagnostics(), {}, empty_mods };
 
 	services::diag_status_thunk<on_status_ok, on_app_err_ctx, on_net_err>(ResponseStatus::ok(),
 	                                                                      as_bytes(junk), ctx);

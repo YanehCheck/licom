@@ -255,7 +255,7 @@ namespace {
 		g_cap.tx_id = ctx.tx_id;
 	}
 
-	void on_net_err(NackReason reason, const RequestFailureRxContext& ctx) {
+	void on_net_err(NackReason reason, const RequestFailureContext& ctx) {
 		g_cap.got_net_err = true;
 		g_cap.fail_reason = reason;
 		g_cap.peer = ctx.dest;
@@ -336,7 +336,7 @@ TEST_F(NodeRpc, SimpleAdditionRoundTrip) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_RPC_ENDPOINTS(server, LICOM_DEFINE_RPC_ENDPOINT(1u, rpc_add));
 
-	ASSERT_EQ((client.rpc_fast<on_add_ok>(server_id, EndpointId(1u), std::int32_t{ 17 },
+	ASSERT_EQ((client.rpc<on_add_ok>(server_id, EndpointId(1u), std::int32_t{ 17 },
 	                                      std::int32_t{ 25 })),
 	          Status::Ok);
 	poll_both();
@@ -352,7 +352,7 @@ TEST_F(NodeRpc, VoidRoundTrip) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_RPC_ENDPOINTS(server, LICOM_DEFINE_RPC_ENDPOINT(2u, rpc_ping));
 
-	ASSERT_EQ((client.rpc_fast<on_ping_ok>(server_id, EndpointId(2u))), Status::Ok);
+	ASSERT_EQ((client.rpc<on_ping_ok>(server_id, EndpointId(2u))), Status::Ok);
 	poll_both();
 
 	EXPECT_EQ(g_ping_count, 1);
@@ -371,7 +371,7 @@ TEST_F(NodeRpc, ArrayMergeRoundTrip) {
 	const helpers::Span<const std::int32_t> sa(a.data(), a.size());
 	const helpers::Span<const std::int32_t> sb(b.data(), b.size());
 
-	ASSERT_EQ((client.rpc_fast<on_merge_ok>(server_id, EndpointId(3u), sa, sb)), Status::Ok);
+	ASSERT_EQ((client.rpc<on_merge_ok>(server_id, EndpointId(3u), sa, sb)), Status::Ok);
 	poll_both();
 
 	EXPECT_TRUE(g_cap.got_ok);
@@ -389,7 +389,7 @@ TEST_F(NodeRpc, TupleTwoReturnsRoundTrip) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_RPC_ENDPOINTS(server, LICOM_DEFINE_RPC_ENDPOINT(4u, rpc_divmod));
 
-	ASSERT_EQ((client.rpc_fast<on_divmod_ok>(server_id, EndpointId(4u), std::int32_t{ 17 },
+	ASSERT_EQ((client.rpc<on_divmod_ok>(server_id, EndpointId(4u), std::int32_t{ 17 },
 	                                         std::int32_t{ 5 })),
 	          Status::Ok);
 	poll_both();
@@ -409,7 +409,7 @@ TEST_F(NodeRpc, BadArgCountTriggersAppError) {
 	LICOM_DEFINE_RPC_ENDPOINTS(server, LICOM_DEFINE_RPC_ENDPOINT(1u, rpc_add));
 
 	ASSERT_EQ(
-		(client.rpc_fast<on_add_ok, on_app_err>(server_id, EndpointId(1u), std::int32_t{ 17 })),
+		(client.rpc<on_add_ok, on_app_err>(server_id, EndpointId(1u), std::int32_t{ 17 })),
 		Status::Ok);
 	poll_both();
 
@@ -424,7 +424,7 @@ TEST_F(NodeRpc, BadArgTypeTriggersAppError) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_RPC_ENDPOINTS(server, LICOM_DEFINE_RPC_ENDPOINT(1u, rpc_add));
 
-	ASSERT_EQ((client.rpc_fast<on_add_ok, on_app_err>(server_id, EndpointId(1u), std::int32_t{ 17 },
+	ASSERT_EQ((client.rpc<on_add_ok, on_app_err>(server_id, EndpointId(1u), std::int32_t{ 17 },
 	                                                  std::string_view{ "oops" })),
 	          Status::Ok);
 	poll_both();
@@ -442,7 +442,7 @@ TEST_F(NodeRpc, HandlerErrorWithPayloadTriggersAppError) {
 		                                              nullptr } };
 	server.set_rpc_endpoints(helpers::Span<const state::EndpointEntry>(eps.data(), eps.size()));
 
-	ASSERT_EQ((client.rpc_fast<on_add_ok, on_app_err_ctx>(server_id, EndpointId(5u))), Status::Ok);
+	ASSERT_EQ((client.rpc<on_add_ok, on_app_err_ctx>(server_id, EndpointId(5u))), Status::Ok);
 	poll_both();
 
 	EXPECT_FALSE(g_cap.got_ok);
@@ -462,7 +462,7 @@ TEST_F(NodeRpc, ReplyTypeMismatchTriggersAppError) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_RPC_ENDPOINTS(server, LICOM_DEFINE_RPC_ENDPOINT(6u, rpc_return_str));
 
-	ASSERT_EQ((client.rpc_fast<on_add_ok, on_app_err>(server_id, EndpointId(6u))), Status::Ok);
+	ASSERT_EQ((client.rpc<on_add_ok, on_app_err>(server_id, EndpointId(6u))), Status::Ok);
 	poll_both();
 
 	EXPECT_FALSE(g_cap.got_ok);
@@ -476,7 +476,7 @@ TEST_F(NodeRpc, AppErrorWithoutErrorHandlerIsIgnored) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_RPC_ENDPOINTS(server, LICOM_DEFINE_RPC_ENDPOINT(1u, rpc_add));
 
-	ASSERT_EQ((client.rpc_fast<on_add_ok>(server_id, EndpointId(1u), std::int32_t{ 17 })),
+	ASSERT_EQ((client.rpc<on_add_ok>(server_id, EndpointId(1u), std::int32_t{ 17 })),
 	          Status::Ok);
 	poll_both();
 
@@ -496,7 +496,7 @@ TEST_F(NodeRpc, CtxEndpointEchoesAuxData) {
 	RequestOptions opts{};
 	opts.aux_data = as_bytes(aux);
 
-	ASSERT_EQ((client.rpc<on_aux_ok>(server_id, EndpointId(7u), opts)), Status::Ok);
+	ASSERT_EQ((client.rpc_opts<on_aux_ok>(server_id, EndpointId(7u), opts)), Status::Ok);
 	poll_both();
 
 	EXPECT_TRUE(g_cap.got_ok);
@@ -511,7 +511,7 @@ TEST_F(NodeRpc, SlowEndpointSendsSeparateAckBeforeResponse) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_RPC_ENDPOINTS(server, LICOM_DEFINE_RPC_ENDPOINT_SLOW(8u, rpc_add_slow));
 
-	ASSERT_EQ((client.rpc_fast<on_add_ok>(server_id, EndpointId(8u), std::int32_t{ 20 },
+	ASSERT_EQ((client.rpc<on_add_ok>(server_id, EndpointId(8u), std::int32_t{ 20 },
 	                                      std::int32_t{ 22 })),
 	          Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
@@ -534,7 +534,7 @@ TEST_F(NodeRpc, SlowCtxEndpointSendsSeparateAckAndEchoesAuxData) {
 	RequestOptions opts{};
 	opts.aux_data = as_bytes(aux);
 
-	ASSERT_EQ((client.rpc<on_aux_ok>(server_id, EndpointId(9u), opts)), Status::Ok);
+	ASSERT_EQ((client.rpc_opts<on_aux_ok>(server_id, EndpointId(9u), opts)), Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 	EXPECT_EQ(tr_cli.pending_rx(), 2u); // standalone ACK + separate RESPONSE
 
@@ -553,7 +553,7 @@ TEST_F(NodeRpc, UnknownEndpointTriggersTransportError) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_RPC_ENDPOINTS(server, LICOM_DEFINE_RPC_ENDPOINT(1u, rpc_add));
 
-	ASSERT_EQ((client.rpc_fast<on_add_ok, on_net_err>(server_id, EndpointId(99u), std::int32_t{ 1 },
+	ASSERT_EQ((client.rpc<on_add_ok, on_net_err>(server_id, EndpointId(99u), std::int32_t{ 1 },
 	                                                  std::int32_t{ 2 })),
 	          Status::Ok);
 	poll_both();
@@ -571,7 +571,7 @@ TEST_F(NodeRpc, TimeoutTriggersTransportError) {
 	ASSERT_NO_FATAL_FAILURE(connect(300u));
 	LICOM_DEFINE_RPC_ENDPOINTS(server, LICOM_DEFINE_RPC_ENDPOINT(1u, rpc_add));
 
-	ASSERT_EQ((client.rpc_fast<on_add_ok_ctx, on_app_err, on_net_err>(
+	ASSERT_EQ((client.rpc<on_add_ok_ctx, on_app_err, on_net_err>(
 				  server_id, EndpointId(1u), std::int32_t{ 1 }, std::int32_t{ 2 })),
 	          Status::Ok);
 
@@ -589,7 +589,7 @@ TEST_F(NodeRpc, ThreeArgComboHappyPathWithContext) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_RPC_ENDPOINTS(server, LICOM_DEFINE_RPC_ENDPOINT(1u, rpc_add));
 
-	ASSERT_EQ((client.rpc_fast<on_add_ok_ctx, on_app_err, on_net_err>(
+	ASSERT_EQ((client.rpc<on_add_ok_ctx, on_app_err, on_net_err>(
 				  server_id, EndpointId(1u), std::int32_t{ 10 }, std::int32_t{ 32 })),
 	          Status::Ok);
 	poll_both();
@@ -607,7 +607,7 @@ TEST_F(NodeRpc, ThreeArgComboAppError) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_RPC_ENDPOINTS(server, LICOM_DEFINE_RPC_ENDPOINT(1u, rpc_add));
 
-	ASSERT_EQ((client.rpc_fast<on_add_ok_ctx, on_app_err, on_net_err>(server_id, EndpointId(1u),
+	ASSERT_EQ((client.rpc<on_add_ok_ctx, on_app_err, on_net_err>(server_id, EndpointId(1u),
 	                                                                  std::int32_t{ 10 })),
 	          Status::Ok);
 	poll_both();
@@ -623,7 +623,7 @@ TEST_F(NodeRpc, TwoArgAppErrOnlyIgnoresTransportError) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_RPC_ENDPOINTS(server, LICOM_DEFINE_RPC_ENDPOINT(1u, rpc_add));
 
-	ASSERT_EQ((client.rpc_fast<on_add_ok, on_app_err>(server_id, EndpointId(99u), std::int32_t{ 1 },
+	ASSERT_EQ((client.rpc<on_add_ok, on_app_err>(server_id, EndpointId(99u), std::int32_t{ 1 },
 	                                                  std::int32_t{ 2 })),
 	          Status::Ok);
 	poll_both();
@@ -639,7 +639,7 @@ TEST_F(NodeRpc, TwoArgNetErrOnlyIgnoresAppError) {
 	LICOM_DEFINE_RPC_ENDPOINTS(server, LICOM_DEFINE_RPC_ENDPOINT(1u, rpc_add));
 
 	ASSERT_EQ(
-		(client.rpc_fast<on_add_ok, on_net_err>(server_id, EndpointId(1u), std::int32_t{ 17 })),
+		(client.rpc<on_add_ok, on_net_err>(server_id, EndpointId(1u), std::int32_t{ 17 })),
 		Status::Ok);
 	poll_both();
 
@@ -657,13 +657,13 @@ TEST_F(NodeRpc, ConcurrentInFlightRpcsRouteToCorrectCallbacks) {
 	                           LICOM_DEFINE_RPC_ENDPOINT(4u, rpc_divmod),
 	                           LICOM_DEFINE_RPC_ENDPOINT_SLOW(8u, rpc_add_slow));
 
-	ASSERT_EQ((client.rpc_fast<on_conc_add_ok>(server_id, EndpointId(1u), std::int32_t{ 10 },
+	ASSERT_EQ((client.rpc<on_conc_add_ok>(server_id, EndpointId(1u), std::int32_t{ 10 },
 	                                           std::int32_t{ 5 })),
 	          Status::Ok);
-	ASSERT_EQ((client.rpc_fast<on_conc_divmod_ok>(server_id, EndpointId(4u), std::int32_t{ 23 },
+	ASSERT_EQ((client.rpc<on_conc_divmod_ok>(server_id, EndpointId(4u), std::int32_t{ 23 },
 	                                              std::int32_t{ 5 })),
 	          Status::Ok);
-	ASSERT_EQ((client.rpc_fast<on_conc_slow_ok>(server_id, EndpointId(8u), std::int32_t{ 100 },
+	ASSERT_EQ((client.rpc<on_conc_slow_ok>(server_id, EndpointId(8u), std::int32_t{ 100 },
 	                                            std::int32_t{ 23 })),
 	          Status::Ok);
 
@@ -694,7 +694,7 @@ TEST_F(NodeRpc, OversizedArgumentsFailLocallyWithNoResources) {
 	const Bytes huge_span(huge.data(), huge.size());
 
 	EXPECT_EQ(
-		(client.rpc_fast<on_add_ok, on_app_err, on_net_err>(server_id, EndpointId(1u), huge_span)),
+		(client.rpc<on_add_ok, on_app_err, on_net_err>(server_id, EndpointId(1u), huge_span)),
 		Status::NoResources);
 	expect_idle();
 }
@@ -712,7 +712,7 @@ TEST_F(NodeRpc, DroppedFirstRequestRetriesAndSucceeds) {
 		return false;
 	});
 
-	ASSERT_EQ((client.rpc_fast<on_add_ok, on_app_err, on_net_err>(
+	ASSERT_EQ((client.rpc<on_add_ok, on_app_err, on_net_err>(
 				  server_id, EndpointId(1u), std::int32_t{ 19 }, std::int32_t{ 23 })),
 	          Status::Ok);
 	net.set_drop_predicate(nullptr);
@@ -738,7 +738,7 @@ TEST_F(NodeRpc, IntrospectEmpty) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_RPC_ENDPOINTS_EMPTY(server); // 0 user endpoints
 
-	ASSERT_EQ((client.rpc_inspect_fast<on_inspect_ok, on_app_err, on_net_err>(server_id)),
+	ASSERT_EQ((client.rpc_inspect<on_inspect_ok, on_app_err, on_net_err>(server_id)),
 	          Status::Ok);
 	poll_both();
 
@@ -755,7 +755,7 @@ TEST_F(NodeRpc, IntrospectMissingTableReturnsTransportError) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	server.set_rpc_endpoints({});
 
-	ASSERT_EQ((client.rpc_inspect_fast<on_inspect_ok, on_app_err, on_net_err>(server_id)),
+	ASSERT_EQ((client.rpc_inspect<on_inspect_ok, on_app_err, on_net_err>(server_id)),
 	          Status::Ok);
 	poll_both();
 
@@ -770,7 +770,7 @@ TEST_F(NodeRpc, IntrospectSingleEndpoint) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_RPC_ENDPOINTS(server, LICOM_DEFINE_RPC_ENDPOINT(1u, rpc_add));
 
-	ASSERT_EQ((client.rpc_inspect_fast<on_inspect_ok_ctx, on_app_err, on_net_err>(server_id)),
+	ASSERT_EQ((client.rpc_inspect<on_inspect_ok_ctx, on_app_err, on_net_err>(server_id)),
 	          Status::Ok);
 	poll_both();
 
@@ -800,7 +800,7 @@ TEST_F(NodeRpc, IntrospectVoidArrayAndTupleSpecs) {
 	                           LICOM_DEFINE_RPC_ENDPOINT(3u, rpc_merge_arrays),
 	                           LICOM_DEFINE_RPC_ENDPOINT(4u, rpc_divmod));
 
-	ASSERT_EQ((client.rpc_inspect_fast<on_inspect_ok, on_app_err, on_net_err>(server_id)),
+	ASSERT_EQ((client.rpc_inspect<on_inspect_ok, on_app_err, on_net_err>(server_id)),
 	          Status::Ok);
 	poll_both();
 
@@ -847,7 +847,7 @@ TEST_F(NodeRpc, IntrospectOutOfRangeStartIndexReturnsEmptyPage) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_RPC_ENDPOINTS(server, LICOM_DEFINE_RPC_ENDPOINT(1u, rpc_add));
 
-	ASSERT_EQ((client.rpc_inspect_fast<on_inspect_ok, on_app_err, on_net_err>(server_id,
+	ASSERT_EQ((client.rpc_inspect<on_inspect_ok, on_app_err, on_net_err>(server_id,
 	                                                                          /*start_index=*/5u)),
 	          Status::Ok);
 	poll_both();
@@ -883,7 +883,7 @@ TEST_F(NodeRpc, IntrospectThirtyThreeUncappedAndPaginated) {
 		LICOM_DEFINE_RPC_ENDPOINT(33u, rpc_add));
 
 	// Uncapped (max_entries = 0) returns as many as fit in one message.
-	ASSERT_EQ((client.rpc_inspect_fast<on_inspect_ok, on_app_err, on_net_err>(server_id)),
+	ASSERT_EQ((client.rpc_inspect<on_inspect_ok, on_app_err, on_net_err>(server_id)),
 	          Status::Ok);
 	poll_both();
 	ASSERT_TRUE(g_insp.got_ok);
@@ -898,7 +898,7 @@ TEST_F(NodeRpc, IntrospectThirtyThreeUncappedAndPaginated) {
 
 	while (offset < total) {
 		g_insp.reset();
-		ASSERT_EQ((client.rpc_inspect_fast<on_inspect_ok, on_app_err, on_net_err>(
+		ASSERT_EQ((client.rpc_inspect<on_inspect_ok, on_app_err, on_net_err>(
 					  server_id, offset, /*max_entries=*/10u)),
 		          Status::Ok);
 		poll_both();
@@ -973,7 +973,7 @@ TEST_F(NodeRpc, SecuredRpcOverAes128GcmRoundTrip) {
 	opts.delivery_deadline = Duration::milliseconds(50u);
 #endif
 
-	ASSERT_EQ((sec_cli.rpc<on_add_ok_ctx, on_app_err, on_net_err>(
+	ASSERT_EQ((sec_cli.rpc_opts<on_add_ok_ctx, on_app_err, on_net_err>(
 				  server_id, EndpointId(1u), opts, std::int32_t{ 21 }, std::int32_t{ 21 })),
 	          Status::Ok);
 	ASSERT_EQ(sec_srv.poll(), Status::Ok);

@@ -173,62 +173,63 @@ namespace licom::types {
 		            SecurityPolicy min_policy = SecurityPolicy::None,
 		            SecuritySuite preferred_suite = {}) {
 			Service svc = Service::None;
-			if constexpr (kTiming) {
+			if constexpr (config::kTiming) {
 				svc |= Service::Time;
 			}
-			if constexpr (kRpc) {
+			if constexpr (config::kRpc) {
 				svc |= Service::Rpc;
 			}
-			if constexpr (kParam) {
+			if constexpr (config::kParam) {
 				svc |= Service::Param;
 			}
-			if constexpr (kDiag) {
+			if constexpr (config::kDiag) {
 				svc |= Service::Diag;
 			}
-			if constexpr (kLease) {
+			if constexpr (config::kLease) {
 				svc |= Service::Lease;
 			}
-			if constexpr (kOta) {
+			if constexpr (config::kOta) {
 				svc |= Service::Ota;
 			}
 
 			std::uint8_t encoded_plvl = 0;
-			if constexpr (kPriorityLevels == 2) {
+			if constexpr (config::kPriorityLevels == 2) {
 				encoded_plvl = 1;
 			}
-			else if constexpr (kPriorityLevels == 4) {
+			else if constexpr (config::kPriorityLevels == 4) {
 				encoded_plvl = 2;
 			}
-			else if constexpr (kPriorityLevels == 8) {
+			else if constexpr (config::kPriorityLevels == 8) {
 				encoded_plvl = 3;
 			}
 
 			std::uint16_t suites = 0;
-			if constexpr (kSecurity) {
-				if constexpr (kSuiteCrc32) {
+			if constexpr (config::kSecurity) {
+				if constexpr (config::kSuiteCrc32) {
 					suites = static_cast<std::uint16_t>(
 						suites | (1u << SecuritySuite::crc32_integrity().raw()));
 				}
-				if constexpr (kSuiteChaCha20Poly1305AuthOnly) {
+				if constexpr (config::kSuiteChaCha20Poly1305AuthOnly) {
 					suites = static_cast<std::uint16_t>(
 						suites | (1u << SecuritySuite::chacha20_poly1305_auth_only().raw()));
 				}
-				if constexpr (kSuiteAes128GmacAuthOnly) {
+				if constexpr (config::kSuiteAes128GmacAuthOnly) {
 					suites = static_cast<std::uint16_t>(
 						suites | (1u << SecuritySuite::aes128_gmac_auth_only().raw()));
 				}
-				if constexpr (kSuiteChaCha20Poly1305Aead) {
+				if constexpr (config::kSuiteChaCha20Poly1305Aead) {
 					suites = static_cast<std::uint16_t>(
 						suites | (1u << SecuritySuite::chacha20_poly1305_aead().raw()));
 				}
-				if constexpr (kSuiteAes128GcmAead) {
+				if constexpr (config::kSuiteAes128GcmAead) {
 					suites = static_cast<std::uint16_t>(
 						suites | (1u << SecuritySuite::aes128_gcm_aead().raw()));
 				}
 			}
 
-			const std::uint16_t rx_limit = (kMaxMessage >= kMinMessageSize && kMaxMessage <= 65535u)
-			                                   ? static_cast<std::uint16_t>(kMaxMessage)
+			const std::uint16_t rx_limit =
+				(config::kMaxMessage >= config::kMinMessageSize && config::kMaxMessage <= 65535u)
+			                                   ? static_cast<std::uint16_t>(config::kMaxMessage)
 			                                   : static_cast<std::uint16_t>(0);
 
 			Capabilities caps{};
@@ -236,7 +237,7 @@ namespace licom::types {
 			caps.ntype = node_type;
 			caps.sreq = min_policy;
 			caps.spref = preferred_suite;
-			caps.volatile_only = kVolatileStorage;
+			caps.volatile_only = config::kVolatileStorage;
 			caps.suite_mask = suites;
 			caps.max_rx = rx_limit;
 			caps.services = svc;

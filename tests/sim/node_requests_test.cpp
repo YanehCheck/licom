@@ -83,7 +83,7 @@ namespace {
 			self->modifiers = ctx.modifiers;
 		}
 
-		static void on_failure(NackReason reason, const RequestFailureRxContext& ctx) {
+		static void on_failure(NackReason reason, const RequestFailureContext& ctx) {
 			auto* self = static_cast<RespCapture*>(ctx.user_ctx);
 			self->got_failure = true;
 			self->peer = ctx.dest;
@@ -274,7 +274,7 @@ namespace {
 		int failures = 0;
 		Status retry_status = Status::Ok;
 
-		static void on_failure(NackReason reason, const RequestFailureRxContext& ctx) {
+		static void on_failure(NackReason reason, const RequestFailureContext& ctx) {
 			auto* self = static_cast<RetryCtx*>(ctx.user_ctx);
 			if (++self->failures == 1) {
 				RequestOptions opts{};
@@ -403,8 +403,8 @@ TEST_F(NodeReqResp, InvalidRequestArgumentsReturnBadValue) {
 }
 
 TEST_F(NodeReqResp, ExceedPeerMaxRxReturnsTooLargeAndCleansUp) {
-	ASSERT_NO_FATAL_FAILURE(connect_fake_server(2000u, kMinMessageSize));
-	const std::array<std::uint8_t, kMinMessageSize> oversized{};
+	ASSERT_NO_FATAL_FAILURE(connect_fake_server(2000u, config::kMinMessageSize));
+	const std::array<std::uint8_t, config::kMinMessageSize> oversized{};
 
 	EXPECT_EQ(request(as_bytes(oversized)), Status::TooLarge);
 
@@ -415,16 +415,16 @@ TEST_F(NodeReqResp, ExceedClientMaxRequestsReturnsNoResources) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	const std::array<std::uint8_t, 1u> data{ 0x55u };
 
-	for (std::size_t i = 0u; i < kMaxRequests; ++i) {
+	for (std::size_t i = 0u; i < config::kMaxRequests; ++i) {
 		ASSERT_EQ(request(as_bytes(data)), Status::Ok);
 	}
-	EXPECT_EQ(client.state().requests.size(), kMaxRequests);
+	EXPECT_EQ(client.state().requests.size(), config::kMaxRequests);
 
 	// One more fails immediately and leaves the table intact.
 	EXPECT_EQ(request(as_bytes(data)), Status::NoResources);
 	EXPECT_FALSE(cap.got_response);
 	EXPECT_FALSE(cap.got_failure);
-	EXPECT_EQ(client.state().requests.size(), kMaxRequests);
+	EXPECT_EQ(client.state().requests.size(), config::kMaxRequests);
 }
 
 TEST_F(NodeReqResp, UnknownEndpointReturnsNotFoundNack) {
@@ -713,7 +713,7 @@ TEST_F(NodeReqResp, DefaultEndpointPiggybacksAckAndResponse) {
 
 TEST_F(NodeReqResp, SlowEndpointSendsSeparateAckBeforeResponse) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_ENDPOINT_SLOW(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT_SLOW(1u, echo_handler));
 	const std::array<std::uint8_t, 2u> data{ 0xCCu, 0xDDu };
 	ASSERT_EQ(request(as_bytes(data)), Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
@@ -747,7 +747,7 @@ TEST_F(NodeReqResp, PiggybackedAckReducesResponseRoom) {
 
 TEST_F(NodeReqResp, SeparateAckLeavesMoreResponseRoom) {
 	ASSERT_NO_FATAL_FAILURE(connect(2000u, 64u));
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_ENDPOINT_SLOW(1u, fill_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT_SLOW(1u, fill_handler));
 	ASSERT_EQ(request(Bytes{}), Status::Ok);
 	ASSERT_EQ(server.poll(), Status::Ok);
 
@@ -1108,7 +1108,7 @@ namespace {
 		g_fancy.payload.assign(payload.begin(), payload.end());
 	}
 
-	void on_fancy_fail(NackReason reason, const RequestFailureRxContext&) {
+	void on_fancy_fail(NackReason reason, const RequestFailureContext&) {
 		g_fancy.got_fail = true;
 		g_fancy.reason = reason;
 	}

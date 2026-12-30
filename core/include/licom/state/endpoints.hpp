@@ -16,10 +16,10 @@ namespace licom::state {
 
 	/**
 	 * @brief Client handler for an incoming REQUEST endpoint.
-	 * @param ctx         Context containing metadata and options for the incoming request.
 	 * @param payload     Non-owning view of the incoming request payload bytes.
 	 * @param out_buf     Scratch buffer for writing the response payload.
 	 * @param out_len     Set to the number of bytes written to @p out_buf.
+	 * @param ctx         Context containing metadata and options for the incoming request.
 	 * @return Application-level ResponseStatus sent back in the RESPONSE section.
 	 */
 	using RequestHandler = types::ResponseStatus (*)(helpers::Span<const std::uint8_t> payload,
@@ -28,7 +28,7 @@ namespace licom::state {
 	                                                 const RequestRxContext& ctx);
 	/**
 	 * @brief Compile-time endpoint table entry
-	 * @details Scoped to a single ApplicationService; bind via Node::set_service_endpoints().
+	 * @details Scoped to a single ApplicationService; bind via Node::set_message_endpoints().
 	 */
 	struct EndpointEntry {
 		types::EndpointId id{};
@@ -75,7 +75,7 @@ namespace licom::state {
  * @param fn     RequestHandler function pointer.
  * @param ...    Optional user context pointer (defaults to nullptr).
  */
-#define LICOM_DEFINE_ENDPOINT_SLOW(...)                                                            \
+#define LICOM_DEFINE_MESSAGE_ENDPOINT_SLOW(...)                                                            \
 	LICOM_EP_EXPAND(LICOM_EP_SLOW_PICK(__VA_ARGS__, LICOM_EP_SLOW_3, LICOM_EP_SLOW_2)(__VA_ARGS__))
 
 /**

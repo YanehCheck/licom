@@ -44,7 +44,7 @@ namespace licom::types {
 
 		// Normalize max_rx to 0 (no explicit limit) if below minimum message size, otherwise use the raw value.
 		const std::uint16_t raw_max_rx = static_cast<std::uint16_t>(word1 & kMaxRxMask);
-		out.max_rx = (raw_max_rx < static_cast<std::uint16_t>(kMinMessageSize))
+		out.max_rx = (raw_max_rx < static_cast<std::uint16_t>(config::kMinMessageSize))
 		                 ? static_cast<std::uint16_t>(0)
 		                 : raw_max_rx;
 		out.services = static_cast<Service>(

@@ -73,7 +73,7 @@ namespace licom {
 		state_.self_caps = cfg.capabilities;
 		state_.self_caps.volatile_only = cfg.volatile_storage;
 		// Advertise only the priority levels this build can actually schedule.
-		state_.self_caps.plvl = kRxQueueSlots > 0 ? types::Priority::own_plvl() : 0u;
+		state_.self_caps.plvl = config::kRxQueueSlots > 0 ? types::Priority::own_plvl() : 0u;
 		state_.self_hw_id = cfg.hardware_id.empty() ? transport_.hardware_id() : cfg.hardware_id;
 		state_.peers.clear();
 		state_.inflight.clear();
@@ -83,6 +83,11 @@ namespace licom {
 		leave_all_topics();
 		state_.requests.clear();
 		active_server_requests_ = 0u;
+#if LICOM_ENABLE_OTA
+		ota_session_ = OtaSessionState{};
+		next_ota_session_id_ = 1u;
+		ota_client_ = OtaClientTransfer{};
+#endif
 #if LICOM_ENABLE_SUBSCRIBER_TRACKING
 		state_.subscribers.clear();
 #endif
@@ -169,7 +174,7 @@ namespace licom {
 #endif
 		state_.requests.drain([](const state::RequestEntry& req) {
 			if (req.on_failure != nullptr) {
-				RequestFailureRxContext ctx{ req.dest, types::ApplicationService(req.srv),
+				RequestFailureContext ctx{ req.dest, types::ApplicationService(req.srv),
 					                         types::TransactionId(req.tx_id), req.user_ctx };
 
 				req.on_failure(types::NackReason::unspecified(), ctx);
@@ -235,7 +240,8 @@ namespace licom {
 			if (identity_state_ == IdentityState::Halted) {
 				rx_queue_.clear();
 			}
-			const bool realtime_only = kRxDispatchBudget != 0u && dispatched >= kRxDispatchBudget;
+			const bool realtime_only =
+				config::kRxDispatchBudget != 0u && dispatched >= config::kRxDispatchBudget;
 			RxQueueType::Slot* slot =
 				realtime_only ? rx_queue_.take_realtime() : rx_queue_.take_next();
 			if (slot == nullptr) {
@@ -252,7 +258,7 @@ namespace licom {
 	}
 
 	Status Node::ingest(bool& idle) {
-		for (unsigned n = 0u; n < kRxIngestLimit; ++n) {
+		for (unsigned n = 0u; n < config::kRxIngestLimit; ++n) {
 			RxQueueType::Slot* slot = rx_queue_.begin_receive();
 			if (slot == nullptr) {
 				return Status::Ok; // Full: leave the rest in the transport.
@@ -316,7 +322,7 @@ namespace licom {
 			LICOM_DIAG_INC(request_timeouts);
 			(void) state_.inflight.remove(expired.dest, expired.seq);
 			if (expired.on_failure != nullptr) {
-				RequestFailureRxContext ctx{ expired.dest, types::ApplicationService(expired.srv),
+				RequestFailureContext ctx{ expired.dest, types::ApplicationService(expired.srv),
 					                         types::TransactionId(expired.tx_id),
 					                         expired.user_ctx };
 				expired.on_failure(types::NackReason::unspecified(), ctx);
@@ -327,6 +333,9 @@ namespace licom {
 		expire_update_watches(now_ms);
 #endif
 		expire_local_watches(now_ms);
+#if LICOM_ENABLE_OTA
+		expire_ota_session(now_ms);
+#endif
 
 		if (identity_state_ == IdentityState::Probing) {
 			if (time_reached(now_ms, probe_timer_ms_)) {
@@ -1400,7 +1409,7 @@ namespace licom {
 					}
 					if (sec.type == wire::SectionType::Advertisement) {
 						const auto& adv = sec.data.advertisement;
-						if (adv.ver == kProtocolVersionMajor &&
+						if (adv.ver == config::kProtocolVersionMajor &&
 						    (state_.self_hw_id.empty() || adv.payload.empty() ||
 						     hw_from_span(adv.payload) != state_.self_hw_id)) {
 							handle_advertisement(view.header, src, adv);
@@ -1567,7 +1576,8 @@ namespace licom {
 					case wire::SectionType::Advertisement:
 						departure =
 							departure || (section.data.advertisement.ttl == 0u &&
-						                  section.data.advertisement.ver == kProtocolVersionMajor);
+						                          section.data.advertisement.ver ==
+						                              config::kProtocolVersionMajor);
 						has_control = true;
 						break;
 					case wire::SectionType::Ack:
@@ -1630,7 +1640,7 @@ namespace licom {
 			return;
 		}
 
-		const bool immediate = kRxImmediateControl && has_control && !has_other;
+		const bool immediate = config::kRxImmediateControl && has_control && !has_other;
 		if (!immediate && filling_ != nullptr) {
 			filling_->meta.sender = view.header.sender;
 			filling_->meta.seq = view.header.sequence;
@@ -1874,7 +1884,7 @@ namespace licom {
 
 	void Node::handle_advertisement(const wire::CommonHeader& header, const state::LinkAddress& src,
 	                                const wire::AdvertisementSection& adv) {
-		if (adv.ver != kProtocolVersionMajor) {
+		if (adv.ver != config::kProtocolVersionMajor) {
 			return;
 		}
 
@@ -2060,7 +2070,16 @@ namespace licom {
 #endif
 #if LICOM_ENABLE_OTA
 			case 5u: // OTA
-				dispatch_endpoints(header, src, req, ota_endpoints_, modifiers);
+				if (req.endpoint_id.raw() <= services::kOtaAbortEndpointId) {
+					const auto builtins = make_builtin_ota_table(this);
+					dispatch_endpoints(
+						header, src, req,
+						helpers::Span<const state::EndpointEntry>(builtins.data(), builtins.size()),
+						modifiers);
+				}
+				else {
+					dispatch_endpoints(header, src, req, ota_endpoints_, modifiers);
+				}
 				break;
 #endif
 			default:
@@ -2093,7 +2112,7 @@ namespace licom {
 			return;
 		}
 
-		if (active_server_requests_ >= kMaxServerConcurrency) {
+		if (active_server_requests_ >= config::kMaxServerConcurrency) {
 			send_nack(header.sender, src, header.sequence, types::NackReason::busy(),
 			          header.priority);
 			return;
@@ -2209,11 +2228,16 @@ namespace licom {
 			case services::kDiagStatusEndpointId: { // 0x0001
 				const std::uint32_t uptime_ms = clock_.now_ms() - boot_ms_;
 				services::HealthState health = services::HealthState::ok();
-				if (cfg_.diag.health_cb != nullptr) {
-					health = cfg_.diag.health_cb(cfg_.diag.user_ctx);
-				}
-				else if (identity_state_ == IdentityState::Halted) {
+				if (identity_state_ == IdentityState::Halted) {
 					health = services::HealthState::fault();
+				}
+#if LICOM_ENABLE_OTA
+				else if (ota_session_.active) {
+					health = services::HealthState::maintenance();
+				}
+#endif
+				else if (cfg_.diag.health_cb != nullptr) {
+					health = cfg_.diag.health_cb(cfg_.diag.user_ctx);
 				}
 				else if (identity_state_ != IdentityState::Active) {
 					health = services::HealthState::boot();
@@ -2249,8 +2273,8 @@ namespace licom {
 			}
 
 			case services::kDiagVersionEndpointId: { // 0x0003
-				w.put(kProtocolVersionMajor);
-				w.put(kProtocolVersionMinor);
+				w.put(config::kProtocolVersionMajor);
+				w.put(config::kProtocolVersionMinor);
 				w.put(cfg_.diag.firmware_version);
 				w.put(cfg_.diag.build_hash);
 				if (!w.ok()) {
@@ -2277,6 +2301,439 @@ namespace licom {
 			default:
 				return types::ResponseStatus::error();
 		}
+	}
+#endif
+
+#if LICOM_ENABLE_OTA
+	template <std::uint16_t EndpointId>
+	types::ResponseStatus Node::ota_trampoline(helpers::Span<const std::uint8_t> payload,
+	                                           helpers::Span<std::uint8_t> out_buf,
+	                                           std::size_t& out_len, const RequestRxContext& ctx) {
+		return static_cast<Node*>(ctx.user_ctx)
+		    ->handle_ota_endpoint(types::EndpointId(EndpointId), payload, out_buf, out_len, ctx);
+	}
+
+	[[nodiscard]] std::array<state::EndpointEntry, 4u> Node::make_builtin_ota_table(Node* self) {
+		return { {
+			{ types::EndpointId(services::kOtaBeginEndpointId),
+			  &ota_trampoline<services::kOtaBeginEndpointId>, self, true },
+			{ types::EndpointId(services::kOtaChunkEndpointId),
+			  &ota_trampoline<services::kOtaChunkEndpointId>, self, true },
+			{ types::EndpointId(services::kOtaVerifyEndpointId),
+			  &ota_trampoline<services::kOtaVerifyEndpointId>, self, true },
+			{ types::EndpointId(services::kOtaAbortEndpointId),
+			  &ota_trampoline<services::kOtaAbortEndpointId>, self, false },
+		} };
+	}
+
+	void Node::clear_ota_session() {
+		if (ota_session_.active && cfg_.ota.storage != nullptr) {
+			cfg_.ota.storage->abort();
+		}
+		ota_session_ = OtaSessionState{};
+	}
+
+	void Node::expire_ota_session(std::uint32_t now_ms) {
+		if (!ota_session_.active || cfg_.ota.session_timeout_ms == 0u) {
+			return;
+		}
+		const std::uint32_t elapsed = now_ms - ota_session_.last_activity_ms;
+		if (elapsed >= cfg_.ota.session_timeout_ms) {
+			clear_ota_session();
+		}
+	}
+
+	types::ResponseStatus Node::handle_ota_endpoint(types::EndpointId endpoint_id,
+	                                                helpers::Span<const std::uint8_t> req_payload,
+	                                                helpers::Span<std::uint8_t> resp_buf,
+	                                                std::size_t& resp_len,
+	                                                const RequestRxContext& ctx) {
+		wire::Writer wr(resp_buf.data(), resp_buf.size());
+		simpleargs::ArgsWriter w(wr);
+		resp_len = 0u;
+
+		if (simpleargs::ArgsReader::validate(req_payload) != Status::Ok) {
+			return types::ResponseStatus::bad_args();
+		}
+		simpleargs::ArgsReader r(req_payload);
+
+		switch (endpoint_id.raw()) {
+			case services::kOtaBeginEndpointId: { // 0x0000
+				std::uint32_t image_size = 0u;
+				std::uint16_t requested_max_chunk = 0u;
+				std::uint32_t target_version = 0u;
+				helpers::Span<const std::uint8_t> digest{};
+				if (r.read(image_size) != Status::Ok ||
+				    r.read(requested_max_chunk) != Status::Ok ||
+				    r.read(target_version) != Status::Ok || r.read_bytes(digest) != Status::Ok ||
+				    !r.at_end()) {
+					return types::ResponseStatus::bad_args();
+				}
+				if (image_size == 0u || requested_max_chunk == 0u ||
+				    digest.size() > services::kOtaMaxDigestSize) {
+					return types::ResponseStatus::bad_args();
+				}
+				if (ota_session_.active || cfg_.ota.storage == nullptr) {
+					return types::ResponseStatus::error();
+				}
+
+				std::uint16_t storage_max_chunk = 0u;
+				if (cfg_.ota.storage->begin(image_size, target_version, digest,
+				                            storage_max_chunk) != Status::Ok) {
+					return types::ResponseStatus::error();
+				}
+
+				const std::size_t rx_limit =
+					(state_.self_caps.max_rx >= config::kMinMessageSize)
+						? std::min<std::size_t>(state_.self_caps.max_rx, config::kMaxMessage)
+						: config::kMaxMessage;
+				constexpr std::size_t kOtaChunkWireOverhead = 48u;
+				const std::size_t rx_chunk_cap =
+					rx_limit > kOtaChunkWireOverhead ? rx_limit - kOtaChunkWireOverhead : 0u;
+
+				std::size_t accepted = std::min<std::size_t>(requested_max_chunk, storage_max_chunk);
+				accepted = std::min<std::size_t>(accepted, rx_chunk_cap);
+				if (cfg_.ota.max_chunk_size > 0u) {
+					accepted = std::min<std::size_t>(accepted, cfg_.ota.max_chunk_size);
+				}
+				if (accepted == 0u) {
+					cfg_.ota.storage->abort();
+					return types::ResponseStatus::error();
+				}
+
+				const std::uint16_t sid = next_ota_session_id_++;
+				if (next_ota_session_id_ == 0u) {
+					next_ota_session_id_ = 1u;
+				}
+
+				ota_session_.active = true;
+				ota_session_.session_id = sid;
+				ota_session_.owner = ctx.sender;
+				ota_session_.image_size = image_size;
+				ota_session_.target_version = target_version;
+				ota_session_.accepted_max_chunk = static_cast<std::uint16_t>(accepted);
+				ota_session_.expected_offset = 0u;
+				ota_session_.last_activity_ms = clock_.now_ms();
+				ota_session_.digest_len = digest.size();
+				if (!digest.empty()) {
+					std::memcpy(ota_session_.digest.data(), digest.data(), digest.size());
+				}
+
+				w.put(ota_session_.session_id);
+				w.put(ota_session_.accepted_max_chunk);
+				if (!w.ok()) {
+					clear_ota_session();
+					return types::ResponseStatus::error();
+				}
+				resp_len = wr.size();
+				return types::ResponseStatus::ok();
+			}
+
+			case services::kOtaChunkEndpointId: { // 0x0001
+				std::uint16_t session_id = 0u;
+				std::uint32_t offset = 0u;
+				helpers::Span<const std::uint8_t> data{};
+				if (r.read(session_id) != Status::Ok || r.read(offset) != Status::Ok ||
+				    r.read_bytes(data) != Status::Ok || !r.at_end()) {
+					return types::ResponseStatus::bad_args();
+				}
+				if (!ota_session_.active || session_id != ota_session_.session_id ||
+				    ctx.sender != ota_session_.owner) {
+					return types::ResponseStatus::error();
+				}
+				if (data.size() > ota_session_.accepted_max_chunk) {
+					return types::ResponseStatus::bad_args();
+				}
+
+				ota_session_.last_activity_ms = clock_.now_ms();
+
+				if (offset == ota_session_.expected_offset) {
+					if (data.size() > (ota_session_.image_size - offset)) {
+						return types::ResponseStatus::bad_args();
+					}
+					if (!data.empty()) {
+						if (cfg_.ota.storage == nullptr ||
+						    cfg_.ota.storage->write_chunk(offset, data) != Status::Ok) {
+							return types::ResponseStatus::error();
+						}
+						ota_session_.expected_offset += static_cast<std::uint32_t>(data.size());
+					}
+				}
+
+				w.put(ota_session_.expected_offset);
+				if (!w.ok()) {
+					return types::ResponseStatus::error();
+				}
+				resp_len = wr.size();
+				return types::ResponseStatus::ok();
+			}
+
+			case services::kOtaVerifyEndpointId: { // 0x0002
+				std::uint16_t session_id = 0u;
+				if (r.read(session_id) != Status::Ok || !r.at_end()) {
+					return types::ResponseStatus::bad_args();
+				}
+				if (!ota_session_.active || session_id != ota_session_.session_id ||
+				    ctx.sender != ota_session_.owner) {
+					return types::ResponseStatus::error();
+				}
+
+				const helpers::Span<const std::uint8_t> expected_digest(ota_session_.digest.data(),
+				                                                        ota_session_.digest_len);
+				const bool ok = (ota_session_.expected_offset == ota_session_.image_size) &&
+				                (cfg_.ota.storage != nullptr) &&
+				                (cfg_.ota.storage->verify(expected_digest) == Status::Ok) &&
+				                (cfg_.ota.storage->mark_bootable(ota_session_.target_version) ==
+				                 Status::Ok);
+				if (!ok) {
+					clear_ota_session();
+					return types::ResponseStatus::error();
+				}
+				ota_session_ = OtaSessionState{};
+				return types::ResponseStatus::ok();
+			}
+
+			case services::kOtaAbortEndpointId: { // 0x0003
+				std::uint16_t session_id = 0u;
+				if (r.read(session_id) != Status::Ok || !r.at_end()) {
+					return types::ResponseStatus::bad_args();
+				}
+				if (!ota_session_.active || session_id != ota_session_.session_id ||
+				    ctx.sender != ota_session_.owner) {
+					return types::ResponseStatus::error();
+				}
+				clear_ota_session();
+				return types::ResponseStatus::ok();
+			}
+
+			default:
+				return types::ResponseStatus::error();
+		}
+	}
+
+	Status Node::start_ota_update(types::NodeId dest_id, helpers::Span<const std::uint8_t> image,
+	                              std::uint32_t target_firmware_version,
+	                              helpers::Span<const std::uint8_t> digest,
+	                              std::uint16_t requested_max_chunk,
+	                              state::ResponseCallback on_done,
+	                              state::RequestFailureCallback on_fail, RequestOptions opts) {
+		if (ota_client_.phase != OtaClientTransfer::Phase::Idle) {
+			return Status::Busy;
+		}
+		if (image.empty() || digest.size() > services::kOtaMaxDigestSize) {
+			return Status::BadValue;
+		}
+		if (opts.prio == types::Priority::default_value()) {
+			opts.prio = types::Priority::lowest();
+		}
+		if (opts.timeout_ms == 0u) {
+			opts.timeout_ms = services::kDefaultOtaRequestTimeoutMs;
+		}
+		if (requested_max_chunk == 0u) {
+			const std::size_t cap = effective_max_rx(dest_id);
+			requested_max_chunk =
+				static_cast<std::uint16_t>(std::min<std::size_t>(cap > 0u ? cap : 512u, 1024u));
+		}
+
+		std::array<std::uint8_t, LICOM_MAX_MESSAGE> arg_buf{};
+		wire::Writer wire_out(arg_buf.data(), arg_buf.size());
+		simpleargs::ArgsWriter writer(wire_out);
+		writer.put(static_cast<std::uint32_t>(image.size()));
+		writer.put(requested_max_chunk);
+		writer.put(target_firmware_version);
+		writer.put_bytes(digest);
+		if (!writer.ok()) {
+			return Status::NoResources;
+		}
+
+		ota_client_.phase = OtaClientTransfer::Phase::BeginSent;
+		ota_client_.dest = dest_id;
+		ota_client_.image = image;
+		ota_client_.session_id = 0u;
+		ota_client_.chunk_size = 0u;
+		ota_client_.offset = 0u;
+		ota_client_.stall_count = 0u;
+		ota_client_.user_ctx = opts.user_ctx;
+		ota_client_.opts = opts;
+		ota_client_.opts.user_ctx = this;
+		ota_client_.on_done = on_done;
+		ota_client_.on_fail = on_fail;
+
+		const Status s = send_request(
+			types::ApplicationService::ota(), dest_id,
+			types::EndpointId(services::kOtaBeginEndpointId),
+			helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
+			&Node::on_ota_update_begin_resp, &Node::on_ota_update_fail, ota_client_.opts);
+		if (s != Status::Ok) {
+			ota_client_ = OtaClientTransfer{};
+		}
+		return s;
+	}
+
+	void Node::finish_ota_update_err(types::ResponseStatus status,
+	                                 helpers::Span<const std::uint8_t> payload,
+	                                 const ResponseRxContext& ctx) {
+		const state::ResponseCallback cb = ota_client_.on_done;
+		ResponseRxContext out_ctx = ctx;
+		out_ctx.user_ctx = ota_client_.user_ctx;
+		ota_client_ = OtaClientTransfer{};
+		if (cb != nullptr) {
+			cb(status, payload, out_ctx);
+		}
+	}
+
+	void Node::finish_ota_update_fail(types::NackReason reason,
+	                                  const RequestFailureContext& ctx) {
+		const state::RequestFailureCallback cb = ota_client_.on_fail;
+		RequestFailureContext out_ctx = ctx;
+		out_ctx.user_ctx = ota_client_.user_ctx;
+		ota_client_ = OtaClientTransfer{};
+		if (cb != nullptr) {
+			cb(reason, out_ctx);
+		}
+	}
+
+	void Node::send_next_ota_update_chunk() {
+		const std::size_t remaining =
+			ota_client_.image.size() - static_cast<std::size_t>(ota_client_.offset);
+		const std::size_t len = std::min<std::size_t>(ota_client_.chunk_size, remaining);
+		const helpers::Span<const std::uint8_t> slice(
+			ota_client_.image.data() + ota_client_.offset, len);
+
+		std::array<std::uint8_t, LICOM_MAX_MESSAGE> arg_buf{};
+		wire::Writer wire_out(arg_buf.data(), arg_buf.size());
+		simpleargs::ArgsWriter writer(wire_out);
+		writer.put(ota_client_.session_id);
+		writer.put(ota_client_.offset);
+		writer.put_bytes(slice);
+		if (!writer.ok()) {
+			const RequestFailureContext fctx{ ota_client_.dest, types::ApplicationService::ota(),
+				                                types::TransactionId(0u), ota_client_.user_ctx };
+			finish_ota_update_fail(types::NackReason::too_large(), fctx);
+			return;
+		}
+
+		ota_client_.phase = OtaClientTransfer::Phase::ChunkSent;
+		const Status s = send_request(
+			types::ApplicationService::ota(), ota_client_.dest,
+			types::EndpointId(services::kOtaChunkEndpointId),
+			helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
+			&Node::on_ota_update_chunk_resp, &Node::on_ota_update_fail, ota_client_.opts);
+		if (s != Status::Ok) {
+			const RequestFailureContext fctx{ ota_client_.dest, types::ApplicationService::ota(),
+				                                types::TransactionId(0u), ota_client_.user_ctx };
+			finish_ota_update_fail(types::NackReason::no_resources(), fctx);
+		}
+	}
+
+	void Node::on_ota_update_begin_resp(types::ResponseStatus status,
+	                                    helpers::Span<const std::uint8_t> payload,
+	                                    const ResponseRxContext& ctx) {
+		auto* self = static_cast<Node*>(ctx.user_ctx);
+		if (self == nullptr || self->ota_client_.phase != OtaClientTransfer::Phase::BeginSent) {
+			return;
+		}
+		if (status != types::ResponseStatus::ok()) {
+			self->finish_ota_update_err(status, payload, ctx);
+			return;
+		}
+		if (simpleargs::ArgsReader::validate(payload) != Status::Ok) {
+			self->finish_ota_update_err(types::ResponseStatus::bad_args(), payload, ctx);
+			return;
+		}
+		simpleargs::ArgsReader r(payload);
+		std::uint16_t sid = 0u;
+		std::uint16_t chunk_sz = 0u;
+		if (r.read(sid) != Status::Ok || r.read(chunk_sz) != Status::Ok || !r.at_end() ||
+		    chunk_sz == 0u) {
+			self->finish_ota_update_err(types::ResponseStatus::bad_args(), payload, ctx);
+			return;
+		}
+		self->ota_client_.session_id = sid;
+		self->ota_client_.chunk_size = chunk_sz;
+		self->ota_client_.offset = 0u;
+		self->ota_client_.stall_count = 0u;
+		self->send_next_ota_update_chunk();
+	}
+
+	void Node::on_ota_update_chunk_resp(types::ResponseStatus status,
+	                                    helpers::Span<const std::uint8_t> payload,
+	                                    const ResponseRxContext& ctx) {
+		auto* self = static_cast<Node*>(ctx.user_ctx);
+		if (self == nullptr || self->ota_client_.phase != OtaClientTransfer::Phase::ChunkSent) {
+			return;
+		}
+		if (status != types::ResponseStatus::ok()) {
+			self->finish_ota_update_err(status, payload, ctx);
+			return;
+		}
+		if (simpleargs::ArgsReader::validate(payload) != Status::Ok) {
+			self->finish_ota_update_err(types::ResponseStatus::bad_args(), payload, ctx);
+			return;
+		}
+		simpleargs::ArgsReader r(payload);
+		std::uint32_t next_offset = 0u;
+		if (r.read(next_offset) != Status::Ok || !r.at_end()) {
+			self->finish_ota_update_err(types::ResponseStatus::bad_args(), payload, ctx);
+			return;
+		}
+
+		if (next_offset < self->ota_client_.image.size()) {
+			if (next_offset == self->ota_client_.offset) {
+				if (++self->ota_client_.stall_count >= 8u) {
+					self->finish_ota_update_err(types::ResponseStatus::error(), payload, ctx);
+					return;
+				}
+			}
+			else {
+				self->ota_client_.stall_count = 0u;
+			}
+			self->ota_client_.offset = next_offset;
+			self->send_next_ota_update_chunk();
+			return;
+		}
+
+		// All bytes transferred; send VERIFY.
+		std::array<std::uint8_t, simpleargs::encoded_size(simpleargs::Type::u16())> arg_buf{};
+		wire::Writer wire_out(arg_buf.data(), arg_buf.size());
+		simpleargs::ArgsWriter writer(wire_out);
+		writer.put(self->ota_client_.session_id);
+		if (!writer.ok()) {
+			self->finish_ota_update_err(types::ResponseStatus::error(), payload, ctx);
+			return;
+		}
+
+		self->ota_client_.phase = OtaClientTransfer::Phase::VerifySent;
+		const Status s = self->send_request(
+			types::ApplicationService::ota(), self->ota_client_.dest,
+			types::EndpointId(services::kOtaVerifyEndpointId),
+			helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
+			&Node::on_ota_update_verify_resp, &Node::on_ota_update_fail, self->ota_client_.opts);
+		if (s != Status::Ok) {
+			const RequestFailureContext fctx{ self->ota_client_.dest,
+				                                types::ApplicationService::ota(),
+				                                types::TransactionId(0u),
+				                                self->ota_client_.user_ctx };
+			self->finish_ota_update_fail(types::NackReason::no_resources(), fctx);
+		}
+	}
+
+	void Node::on_ota_update_verify_resp(types::ResponseStatus status,
+	                                     helpers::Span<const std::uint8_t> payload,
+	                                     const ResponseRxContext& ctx) {
+		auto* self = static_cast<Node*>(ctx.user_ctx);
+		if (self == nullptr || self->ota_client_.phase != OtaClientTransfer::Phase::VerifySent) {
+			return;
+		}
+		self->finish_ota_update_err(status, payload, ctx);
+	}
+
+	void Node::on_ota_update_fail(types::NackReason reason, const RequestFailureContext& ctx) {
+		auto* self = static_cast<Node*>(ctx.user_ctx);
+		if (self == nullptr || self->ota_client_.phase == OtaClientTransfer::Phase::Idle) {
+			return;
+		}
+		self->finish_ota_update_fail(reason, ctx);
 	}
 #endif
 
@@ -2349,7 +2806,7 @@ namespace licom {
 			(void) state_.requests.remove(dest, tx_id);
 		}
 		if (fail_cb != nullptr) {
-			RequestFailureRxContext ctx{ dest, types::ApplicationService(srv),
+			RequestFailureContext ctx{ dest, types::ApplicationService(srv),
 				                         types::TransactionId(tx_id), fail_ctx };
 			fail_cb(reason, ctx);
 		}
@@ -2357,7 +2814,7 @@ namespace licom {
 
 	void Node::fail_requests_for(types::NodeId peer) {
 		// Collect first, so requests made from inside a callback aren't failed too.
-		std::array<types::SequenceNumber, kMaxRequests> seqs{};
+		std::array<types::SequenceNumber, config::kMaxRequests> seqs{};
 		std::size_t count = 0u;
 		for (unsigned tx = 0u; tx <= 0xFFu && count < seqs.size(); ++tx) {
 			const auto* req = state_.requests.find(peer, static_cast<std::uint8_t>(tx));
@@ -2629,7 +3086,7 @@ namespace licom {
 		}
 
 		interfaces::KeyMetadata meta{};
-		std::array<std::uint8_t, kMaxSecurityKeyLength> scratch{};
+		std::array<std::uint8_t, config::kMaxSecurityKeyLength> scratch{};
 		std::size_t key_len = 0u;
 		const Status key_status = key_store_->find_key(
 			view.security.key_id, helpers::Span<std::uint8_t>(scratch.data(), scratch.size()),
@@ -2853,6 +3310,11 @@ namespace licom {
 	}
 
 	void Node::notify_peer_event(types::NodeId id, PeerEvent ev) {
+#if LICOM_ENABLE_OTA
+		if (ev != PeerEvent::Appeared && ota_session_.active && ota_session_.owner == id) {
+			clear_ota_session();
+		}
+#endif
 		if (on_peer_event_ != nullptr) {
 			on_peer_event_(id, ev, on_peer_event_ctx_);
 		}
@@ -2879,8 +3341,8 @@ namespace licom {
 
 		const state::PeerEntry* peer = state_.peers.find(dest);
 		if (peer == nullptr)
-			return std::min<std::size_t>(kMinMessageSize, cap);
-		if (peer->caps.max_rx < kMinMessageSize)
+			return std::min<std::size_t>(config::kMinMessageSize, cap);
+		if (peer->caps.max_rx < config::kMinMessageSize)
 			return cap; // no explicit limit
 		return std::min<std::size_t>(peer->caps.max_rx, cap);
 	}
@@ -2894,19 +3356,19 @@ namespace licom {
 #if LICOM_ENABLE_SECURITY
 	std::uint16_t Node::compiled_suites_mask() noexcept {
 		std::uint16_t mask = 0u;
-		if constexpr (kSuiteCrc32) {
+		if constexpr (config::kSuiteCrc32) {
 			mask |= static_cast<std::uint16_t>(1u << 1u);
 		}
-		if constexpr (kSuiteChaCha20Poly1305AuthOnly) {
+		if constexpr (config::kSuiteChaCha20Poly1305AuthOnly) {
 			mask |= static_cast<std::uint16_t>(1u << 2u);
 		}
-		if constexpr (kSuiteAes128GmacAuthOnly) {
+		if constexpr (config::kSuiteAes128GmacAuthOnly) {
 			mask |= static_cast<std::uint16_t>(1u << 3u);
 		}
-		if constexpr (kSuiteChaCha20Poly1305Aead) {
+		if constexpr (config::kSuiteChaCha20Poly1305Aead) {
 			mask |= static_cast<std::uint16_t>(1u << 4u);
 		}
-		if constexpr (kSuiteAes128GcmAead) {
+		if constexpr (config::kSuiteAes128GcmAead) {
 			mask |= static_cast<std::uint16_t>(1u << 5u);
 		}
 		return mask;
@@ -2988,7 +3450,7 @@ namespace licom {
 			if (key_store_ == nullptr) {
 				return Status::Security;
 			}
-			std::array<std::uint8_t, kMaxSecurityKeyLength> scratch{};
+			std::array<std::uint8_t, config::kMaxSecurityKeyLength> scratch{};
 			std::size_t key_len = 0u;
 			if (key_store_->find_key(*key_id_override,
 			                         helpers::Span<std::uint8_t>(scratch.data(), scratch.size()),

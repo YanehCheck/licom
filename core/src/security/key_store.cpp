@@ -6,7 +6,7 @@ namespace licom::security {
 
 	Status StaticKeyStore::add_key(std::uint8_t key_id, helpers::Span<const std::uint8_t> key,
 	                               const interfaces::KeyMetadata& meta) {
-		if (key.empty() || key.size() > kMaxSecurityKeyLength) {
+		if (key.empty() || key.size() > config::kMaxSecurityKeyLength) {
 			return Status::BadValue;
 		}
 

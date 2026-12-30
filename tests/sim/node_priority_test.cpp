@@ -22,8 +22,9 @@ namespace {
 
 	using Bytes = helpers::Span<const std::uint8_t>;
 
-	constexpr std::size_t kReserved = kRxEvictOnFull ? kRxRealtimeReserved : 0u;
-	constexpr std::size_t kOrdinary = kRxQueueSlots > kReserved ? kRxQueueSlots - kReserved : 0u;
+	constexpr std::size_t kReserved = config::kRxEvictOnFull ? config::kRxRealtimeReserved : 0u;
+	constexpr std::size_t kOrdinary =
+		config::kRxQueueSlots > kReserved ? config::kRxQueueSlots - kReserved : 0u;
 	constexpr int kLeft = -1;
 
 	const Priority kLow{ 1u };
@@ -71,9 +72,9 @@ namespace {
 		int misses = 0;
 
 		void SetUp() override {
-			REQUIRE_CONFIG(kRxQueueSlots >= 4u);
-			REQUIRE_CONFIG(kRxIngestLimit >= 2u * kRxQueueSlots);
-			REQUIRE_CONFIG(kPriorityLevels >= 2u);
+			REQUIRE_CONFIG(config::kRxQueueSlots >= 4u);
+			REQUIRE_CONFIG(config::kRxIngestLimit >= 2u * config::kRxQueueSlots);
+			REQUIRE_CONFIG(config::kPriorityLevels >= 2u);
 			start();
 		}
 
@@ -178,7 +179,7 @@ namespace {
 
 		/** Polls often enough to empty the queue even with a dispatch budget. */
 		void drain() {
-			licom::test::drain(rx, 4u * kRxQueueSlots + 4u);
+			licom::test::drain(rx, 4u * config::kRxQueueSlots + 4u);
 		}
 	};
 
@@ -197,12 +198,12 @@ TEST(NodePriorityConfig, AdvertisesOnlyTheLevelsItSchedules) {
 	ASSERT_EQ(node.init(cfg), Status::Ok);
 
 	const auto expected =
-		static_cast<std::uint8_t>(is_true(kRxQueueSlots > 0u) ? Priority::own_plvl() : 0u);
+		static_cast<std::uint8_t>(is_true(config::kRxQueueSlots > 0u) ? Priority::own_plvl() : 0u);
 	EXPECT_EQ(node.state().self_caps.plvl, expected);
 }
 
 TEST_F(NodePriority, DispatchesByLevelThenFifo) {
-	REQUIRE_CONFIG(kSchedBurstLimit == 0u);
+	REQUIRE_CONFIG(config::kSchedBurstLimit == 0u);
 	const std::array<std::uint8_t, 8u> prios{ 1u, 7u, 3u, 5u, 7u, 1u, 3u, 0u };
 	const std::size_t count = std::min(prios.size(), kOrdinary);
 	std::vector<int> expected = range(0, count);
@@ -340,7 +341,7 @@ TEST_F(NodePriority, AckOnlyMessageSkipsTheQueue) {
 	send({ 2u, Priority::lowest() }, ack); // Behind, and lower than, the publication.
 	drain();
 
-	EXPECT_EQ(inflight_at_delivery, is_true(kRxImmediateControl) ? 0u : 1u);
+	EXPECT_EQ(inflight_at_delivery, is_true(config::kRxImmediateControl) ? 0u : 1u);
 	EXPECT_EQ(rx.state().inflight.size(), 0u);
 }
 
@@ -368,38 +369,38 @@ TEST_F(NodePriority, OvertakenLowPriorityMessageIsNotStale) {
 }
 
 TEST_F(NodePriority, HoldLeavesExcessInTransportAndLosesNothing) {
-	REQUIRE_CONFIG(!kRxEvictOnFull);
+	REQUIRE_CONFIG(!config::kRxEvictOnFull);
 	std::size_t waiting_at_first = 99u;
 	on_delivery = [&](int tag) {
 		if (tag == 1) {
 			waiting_at_first = tr_rx.pending_rx();
 		}
 	};
-	publish_range(1, kRxQueueSlots + 3u, kNormal, true);
+	publish_range(1, config::kRxQueueSlots + 3u, kNormal, true);
 
 	drain();
 
 	EXPECT_EQ(waiting_at_first, 3u);
-	EXPECT_EQ(log, range(1, kRxQueueSlots + 3u));
+	EXPECT_EQ(log, range(1, config::kRxQueueSlots + 3u));
 	const auto acks = read_acks(tr_peer);
-	EXPECT_EQ(acks.size(), kRxQueueSlots + 3u);
+	EXPECT_EQ(acks.size(), config::kRxQueueSlots + 3u);
 	EXPECT_TRUE(std::none_of(acks.begin(), acks.end(), [](const AckSeen& a) { return a.nack; }));
 }
 
 TEST_F(NodePriority, HoldMakesRealtimeWaitForOneFreeSlot) {
-	REQUIRE_CONFIG(!kRxEvictOnFull);
-	publish_range(1, kRxQueueSlots, kNormal);
+	REQUIRE_CONFIG(!config::kRxEvictOnFull);
+	publish_range(1, config::kRxQueueSlots, kNormal);
 	publish({ 100u, kRt }, 100);
 
 	drain();
 
-	ASSERT_EQ(log.size(), kRxQueueSlots + 1u);
+	ASSERT_EQ(log.size(), config::kRxQueueSlots + 1u);
 	EXPECT_EQ(log[0], 1);
 	EXPECT_EQ(log[1], 100);
 }
 
 TEST_F(NodePriority, FullQueueNacksReliableAndAcceptsItsRetransmission) {
-	REQUIRE_CONFIG(kRxEvictOnFull);
+	REQUIRE_CONFIG(config::kRxEvictOnFull);
 	const int extra = static_cast<int>(kOrdinary) + 1;
 	publish_range(1, kOrdinary + 1u, kNormal, true);
 	drain();
@@ -421,7 +422,7 @@ TEST_F(NodePriority, FullQueueNacksReliableAndAcceptsItsRetransmission) {
 }
 
 TEST_F(NodePriority, FullQueueDropsBestEffortSilently) {
-	REQUIRE_CONFIG(kRxEvictOnFull);
+	REQUIRE_CONFIG(config::kRxEvictOnFull);
 	publish_range(1, kOrdinary + 2u, kNormal);
 
 	drain();
@@ -431,9 +432,9 @@ TEST_F(NodePriority, FullQueueDropsBestEffortSilently) {
 }
 
 TEST_F(NodePriority, HigherLevelEvictsNewestLowestBestEffort) {
-	REQUIRE_CONFIG(kRxEvictOnFull);
-	REQUIRE_CONFIG(kPriorityLevels >= 4u);
-	REQUIRE_CONFIG(kSchedBurstLimit == 0u);
+	REQUIRE_CONFIG(config::kRxEvictOnFull);
+	REQUIRE_CONFIG(config::kPriorityLevels >= 4u);
+	REQUIRE_CONFIG(config::kSchedBurstLimit == 0u);
 	publish_range(1, kOrdinary, kLow);
 	publish({ 100u, kHigh }, 100);
 
@@ -446,8 +447,8 @@ TEST_F(NodePriority, HigherLevelEvictsNewestLowestBestEffort) {
 }
 
 TEST_F(NodePriority, ReliableMessagesAreNeverEvicted) {
-	REQUIRE_CONFIG(kRxEvictOnFull);
-	REQUIRE_CONFIG(kPriorityLevels >= 4u);
+	REQUIRE_CONFIG(config::kRxEvictOnFull);
+	REQUIRE_CONFIG(config::kPriorityLevels >= 4u);
 	publish_range(1, kOrdinary, kLow, true);
 	publish({ 100u, kHigh }, 100);
 
@@ -457,8 +458,8 @@ TEST_F(NodePriority, ReliableMessagesAreNeverEvicted) {
 }
 
 TEST_F(NodePriority, ReservedSlotsAcceptRealtimeOnly) {
-	REQUIRE_CONFIG(kRxEvictOnFull);
-	REQUIRE_CONFIG(kRxRealtimeReserved > 0u);
+	REQUIRE_CONFIG(config::kRxEvictOnFull);
+	REQUIRE_CONFIG(config::kRxRealtimeReserved > 0u);
 	publish_range(1, kOrdinary, kNormal, true);
 	publish_range(100, kReserved, kRt, true);
 	publish({ 200u, kRt, true }, 200); // Full, and nothing is evictable.
@@ -476,7 +477,7 @@ TEST_F(NodePriority, ReservedSlotsAcceptRealtimeOnly) {
 }
 
 TEST_F(NodePriority, RealtimeEvictsBestEffortWhenCompletelyFull) {
-	REQUIRE_CONFIG(kRxEvictOnFull);
+	REQUIRE_CONFIG(config::kRxEvictOnFull);
 	publish_range(1, kOrdinary, kNormal);
 	publish_range(100, kReserved + 1u, kRt);
 
@@ -507,7 +508,7 @@ TEST_F(NodePriority, DepartureDeliversTheLeaversMessagesFirst) {
 	publish({ 2u, kHigh }, 2);
 	const std::array<std::uint8_t, 4u> hw{ 1u, 2u, 3u, 4u };
 	wire::AdvertisementSection bye{};
-	bye.ver = kProtocolVersionMajor;
+	bye.ver = config::kProtocolVersionMajor;
 	bye.ttl_in_seconds = true;
 	bye.ttl = 0u;
 	bye.payload = Bytes(hw.data(), hw.size());
@@ -560,30 +561,30 @@ TEST_F(NodePriority, LeaveDropsTheBacklogAndItDoesNotReturnAfterInit) {
 }
 
 TEST_F(NodePriority, BudgetLimitsOrdinaryButNotRealtime) {
-	REQUIRE_CONFIG(kRxDispatchBudget > 0u);
-	REQUIRE_CONFIG(kRxDispatchBudget + 3u <= kOrdinary);
-	publish_range(1, kRxDispatchBudget + 1u, kNormal);
+	REQUIRE_CONFIG(config::kRxDispatchBudget > 0u);
+	REQUIRE_CONFIG(config::kRxDispatchBudget + 3u <= kOrdinary);
+	publish_range(1, config::kRxDispatchBudget + 1u, kNormal);
 	publish({ 100u, kRt }, 100);
 	publish({ 101u, kRt }, 101);
 
 	ASSERT_EQ(rx.poll(), Status::Ok);
-	EXPECT_EQ(log.size(), kRxDispatchBudget + 2u);
+	EXPECT_EQ(log.size(), config::kRxDispatchBudget + 2u);
 
 	ASSERT_EQ(rx.poll(), Status::Ok);
-	EXPECT_EQ(log.size(), kRxDispatchBudget + 3u);
+	EXPECT_EQ(log.size(), config::kRxDispatchBudget + 3u);
 }
 
 TEST_F(NodePriority, BurstLimitLetsALowerMessageThrough) {
-	REQUIRE_CONFIG(kSchedBurstLimit > 0u);
-	REQUIRE_CONFIG(kPriorityLevels >= 4u);
-	REQUIRE_CONFIG(kSchedBurstLimit + 2u <= kOrdinary);
+	REQUIRE_CONFIG(config::kSchedBurstLimit > 0u);
+	REQUIRE_CONFIG(config::kPriorityLevels >= 4u);
+	REQUIRE_CONFIG(config::kSchedBurstLimit + 2u <= kOrdinary);
 	publish({ 1u, kLow }, 100);
-	publish_range(2, kSchedBurstLimit + 1u, kHigh);
+	publish_range(2, config::kSchedBurstLimit + 1u, kHigh);
 
 	drain();
 
-	ASSERT_EQ(log.size(), kSchedBurstLimit + 2u);
-	EXPECT_EQ(log[kSchedBurstLimit], 100);
+	ASSERT_EQ(log.size(), config::kSchedBurstLimit + 2u);
+	EXPECT_EQ(log[config::kSchedBurstLimit], 100);
 }
 
 #if LICOM_ENABLE_TIMING
@@ -647,8 +648,8 @@ TEST_F(NodePriority, UpdateDeadlineRunsFromReceptionNotDispatch) {
 #endif
 
 TEST_F(NodePriority, RetransmissionsGoOutInPriorityOrder) {
-	REQUIRE_CONFIG(kMaxInflight >= 3u);
-	REQUIRE_CONFIG(kMaxRequests >= 3u);
+	REQUIRE_CONFIG(config::kMaxInflight >= 3u);
+	REQUIRE_CONFIG(config::kMaxRequests >= 3u);
 	const auto sent_priorities = [&]() {
 		std::vector<int> out;
 		std::array<std::uint8_t, LICOM_MAX_MESSAGE> buf{};

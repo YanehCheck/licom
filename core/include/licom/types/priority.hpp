@@ -131,21 +131,21 @@ namespace licom::types {
 		 * @brief Maps this priority to effective priority using configured build-time level count.
 		 */
 		constexpr Priority effective() const {
-			return effective(kPriorityLevels);
+			return effective(config::kPriorityLevels);
 		}
 
 		/**
 		 * @brief Returns local queue index using configured build-time level count.
 		 */
 		constexpr unsigned local_index() const {
-			return local_index(kPriorityLevels);
+			return local_index(config::kPriorityLevels);
 		}
 
 		/**
 		 * @brief Returns local node plvl value for configured level count.
 		 */
 		static constexpr std::uint8_t own_plvl() {
-			return plvl_from_levels(kPriorityLevels);
+			return plvl_from_levels(config::kPriorityLevels);
 		}
 
 		friend constexpr bool operator==(Priority a, Priority b) {

@@ -74,7 +74,7 @@ namespace licom::backends {
 			return Status::Security;
 		}
 
-		std::array<std::uint8_t, kMaxSecurityKeyLength> key{};
+		std::array<std::uint8_t, config::kMaxSecurityKeyLength> key{};
 		std::size_t key_len = 0u;
 		const Status ks = key_store_.find_key(
 			key_id, helpers::Span<std::uint8_t>(key.data(), key.size()), key_len);
@@ -175,7 +175,7 @@ namespace licom::backends {
 			return Status::Security;
 		}
 
-		std::array<std::uint8_t, kMaxSecurityKeyLength> key{};
+		std::array<std::uint8_t, config::kMaxSecurityKeyLength> key{};
 		std::size_t key_len = 0u;
 		const Status ks = key_store_.find_key(
 			key_id, helpers::Span<std::uint8_t>(key.data(), key.size()), key_len);

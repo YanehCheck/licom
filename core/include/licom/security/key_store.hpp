@@ -21,7 +21,7 @@ namespace licom::security {
 	struct KeyEntry {
 		std::uint8_t key_id = 0u;
 		std::uint8_t key_len = 0u;
-		std::array<std::uint8_t, kMaxSecurityKeyLength> key{};
+		std::array<std::uint8_t, config::kMaxSecurityKeyLength> key{};
 		interfaces::KeyMetadata meta{};
 	};
 
@@ -51,7 +51,7 @@ namespace licom::security {
 	 */
 	class StaticKeyStore final : public interfaces::IKeyStore {
 	public:
-		inline static constexpr std::size_t kCapacity = kMaxSecurityKeys;
+		inline static constexpr std::size_t kCapacity = config::kMaxSecurityKeys;
 
 		StaticKeyStore() = default;
 
@@ -81,7 +81,7 @@ namespace licom::security {
 			bool occupied = false;
 			std::uint8_t key_id = 0u;
 			std::uint8_t key_len = 0u;
-			std::array<std::uint8_t, kMaxSecurityKeyLength> key{};
+			std::array<std::uint8_t, config::kMaxSecurityKeyLength> key{};
 			interfaces::KeyMetadata meta{};
 		};
 

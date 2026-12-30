@@ -499,10 +499,10 @@ TEST_F(NodePubSub, JoinFailureAbortsSubscribe) {
 
 TEST_F(NodePubSub, LocalSubscriptionSetFull) {
 	SimPeer& sub = spawn(1u);
-	for (std::size_t i = 0u; i < kMaxSubscriptions; ++i) {
+	for (std::size_t i = 0u; i < config::kMaxSubscriptions; ++i) {
 		ASSERT_EQ(sub.node.subscribe(TopicId(static_cast<std::uint16_t>(i + 1u))), Status::Ok);
 	}
-	const TopicId overflow(static_cast<std::uint16_t>(kMaxSubscriptions + 1u));
+	const TopicId overflow(static_cast<std::uint16_t>(config::kMaxSubscriptions + 1u));
 	const std::size_t tx_before = net.tx_count();
 
 	EXPECT_EQ(sub.node.subscribe(overflow), Status::NoResources);
@@ -564,7 +564,7 @@ TEST_F(NodePubSub, SubscribeAndUnsubscribeMultipleBatched) {
 }
 
 TEST_F(NodePubSub, SubscribeAndUnsubscribeMultipleSplitOverMtu) {
-	constexpr std::size_t kTopicCount = std::min<std::size_t>(24u, kMaxSubscriptions);
+	constexpr std::size_t kTopicCount = std::min<std::size_t>(24u, config::kMaxSubscriptions);
 	constexpr std::size_t kMtu = 48u; // fits 13 SUBSCRIBE sections
 	if (kTopicCount < 14u) {
 		GTEST_SKIP() << "LICOM_MAX_SUBSCRIPTIONS too small to force a split at MTU 48";
@@ -636,7 +636,7 @@ TEST_F(NodePubSub, SubscribeMultipleEdgeCasesAndRollback) {
 	// Capacity overflow rolls back partial insertions before broadcasting.
 	licom::Node full_node(sub.tr, clk, sub.st, rng);
 	ASSERT_EQ(full_node.init(make_quiet_cfg(NodeId(2u))), Status::Ok);
-	for (std::size_t i = 0u; i + 1u < kMaxSubscriptions; ++i) {
+	for (std::size_t i = 0u; i + 1u < config::kMaxSubscriptions; ++i) {
 		ASSERT_EQ(full_node.subscribe(TopicId(static_cast<std::uint16_t>(2000u + i))), Status::Ok);
 	}
 	const std::array<TopicId, 2u> over_batch{ TopicId(2998u), TopicId(2999u) };

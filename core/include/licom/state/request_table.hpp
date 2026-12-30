@@ -20,7 +20,7 @@ namespace licom::state {
 
 	/** @brief Callback invoked when an outgoing request times out (T_req) or is aborted. */
 	using RequestFailureCallback = void (*)(types::NackReason nack_reason,
-	                                        const RequestFailureRxContext& ctx);
+	                                        const RequestFailureContext& ctx);
 
 	struct RequestEntry {
 		bool occupied = false;
@@ -36,7 +36,7 @@ namespace licom::state {
 
 	class RequestTable {
 	public:
-		inline static constexpr std::size_t kCapacity = kMaxRequests;
+		inline static constexpr std::size_t kCapacity = config::kMaxRequests;
 
 		constexpr RequestTable() = default;
 

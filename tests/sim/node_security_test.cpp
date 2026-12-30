@@ -273,7 +273,7 @@ namespace {
 			self->payload.assign(payload.begin(), payload.end());
 		}
 
-		static void on_failure(NackReason reason, const RequestFailureRxContext& ctx) {
+		static void on_failure(NackReason reason, const RequestFailureContext& ctx) {
 			auto* self = static_cast<RespCapture*>(ctx.user_ctx);
 			self->got_failure = true;
 			++self->failures;
@@ -2927,7 +2927,7 @@ TEST_F(NodeSecurity, EdgeKeyStoreCrudCapacityAndValidation) {
 
 	// Empty and oversized keys rejected.
 	EXPECT_EQ(store.add_key(1u, Bytes{}), Status::BadValue);
-	std::array<std::uint8_t, kMaxSecurityKeyLength + 1u> oversized{};
+	std::array<std::uint8_t, config::kMaxSecurityKeyLength + 1u> oversized{};
 	EXPECT_EQ(store.add_key(1u, as_bytes(oversized)), Status::BadValue);
 
 	// Insert, duplicate reject, lookup, buffer-full.

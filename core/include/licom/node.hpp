@@ -35,6 +35,10 @@
 #if LICOM_ENABLE_DIAG
 #include "licom/services/diag.hpp"
 #endif
+#if LICOM_ENABLE_OTA
+#include "licom/services/ota.hpp"
+#include "licom/services/ota_client.hpp"
+#endif
 
 namespace licom {
 	/** @brief Peer lifecycle events emitted by Node. */
@@ -121,10 +125,10 @@ namespace licom {
 		bool allow_unicast_publish_to_single_subscriber = true;
 #endif
 #if LICOM_ENABLE_SECURITY
-		/** @brief If true, unicast messages are secured using preffered suite if there are no
+		/** @brief If true, unicast messages are secured using preferred suite if there are no
 		 * security requirements. */
 		bool prefer_securing_unicast = true;
-		/** @brief If true, broadcast messages are secured using preffered suite if there are no
+		/** @brief If true, broadcast messages are secured using preferred suite if there are no
 		 * security requirements. */
 		bool prefer_securing_broadcast = true;
 #endif
@@ -139,6 +143,10 @@ namespace licom {
 
 #if LICOM_ENABLE_DIAG
 		services::DiagConfig diag{};
+#endif
+
+#if LICOM_ENABLE_OTA
+		services::OtaConfig ota{};
 #endif
 
 		/** @brief Default client request timeout in milliseconds. */
@@ -175,7 +183,7 @@ namespace licom {
 
 		/**
 		 * @brief Receives available datagrams and dispatches their sections.
-		 * @details With an RX queue, messages are dispatched by priority (spec §7.3), and a
+		 * @details With an RX queue, messages are dispatched by priority, and a
 		 *		  call made from inside a callback does nothing.
 		 */
 		[[nodiscard]] Status poll();
@@ -188,7 +196,7 @@ namespace licom {
 		/**
 		 * @brief Binds a compile-time topic table. Topics without an entry go to the publish
 		 * handler.
-		 * @note Prefer the LICOM_DEFINE_TOPICS() macro instead of calling this directly.
+		 * @note Prefer the LICOM_DEFINE_TOPIC_ENDPOINTS() macro instead of calling this directly.
 		 */
 		void set_topic_handlers(helpers::Span<const state::TopicEntry> table) {
 			topic_handlers_ = table;
@@ -204,7 +212,7 @@ namespace licom {
 
 		/**
 		 * @brief Registers a callback for subscribed topics that have no topic table entry.
-		 * @note If topics are known at compile time, prefer LICOM_DEFINE_TOPICS() definition.
+		 * @note If topics are known at compile time, prefer LICOM_DEFINE_TOPIC_ENDPOINTS() definition.
 		 */
 		void set_publish_handler(PublishCallback cb, void* user_ctx = nullptr) {
 			on_publish_ = cb;
@@ -249,7 +257,7 @@ namespace licom {
 			on_node_failure_ctx_ = user_ctx;
 		}
 
-		// --- Service endpoint tables ---
+		// --- Service Endpoint Tables ---
 
 		/**
 		 * @brief Binds an endpoint table for the mandatory MESSAGE (srv=0) service.
@@ -262,7 +270,7 @@ namespace licom {
 		/**
 		 * @brief Binds an endpoint table for the RPC (srv=1) service.
 		 * @note Prefer the LICOM_DEFINE_RPC_ENDPOINTS() or LICOM_DEFINE_RPC_ENDPOINTS_EMPTY() macro
-		 * instead of calling this directly.
+		 *       instead of calling this directly.
 		 */
 		void set_rpc_endpoints(helpers::Span<const state::EndpointEntry> table) {
 			rpc_endpoints_ = table;
@@ -275,7 +283,10 @@ namespace licom {
 		}
 #endif
 #if LICOM_ENABLE_DIAG
-		/** @brief Binds a compile-time endpoint table for the DIAG (srv=3) service. Care should be taken to not reuse IDs of official endpoints. */
+		/**
+		 * @brief Binds a compile-time endpoint table for custom DIAG (srv=3) endpoints.
+		 * @note Avoid reusing official endpoint IDs (`0x0000`–`0x0004`).
+		 */
 		void set_diag_endpoints(helpers::Span<const state::EndpointEntry> table) {
 			diag_endpoints_ = table;
 		}
@@ -287,13 +298,101 @@ namespace licom {
 		}
 #endif
 #if LICOM_ENABLE_OTA
-		/** @brief Binds a compile-time endpoint table for the OTA (srv=5) service. */
+		/**
+		 * @brief Binds a compile-time endpoint table for custom OTA (srv=5) endpoints.
+		 * @note Built-in OTA endpoints (`0x0000`–`0x0003`) are handled automatically.
+		 */
 		void set_ota_endpoints(helpers::Span<const state::EndpointEntry> table) {
 			ota_endpoints_ = table;
 		}
 #endif
 
-		// --- Messaging & Pub/Sub ---
+		// --- Pub/Sub ---
+
+		/**
+		 * @brief Sends a single-topic PUBLISH datagram.
+		 * @details Uses per-subscriber unicast when configured (or for a single tracked subscriber
+		 *          if enabled), otherwise sends via transport_.send_topic().
+		 * @return Status::Ok, or an encoding/transport error (with unicast fan-out, the last
+		 *         error).
+		 */
+		[[nodiscard]] Status publish(types::TopicId topic,
+		                             helpers::Span<const std::uint8_t> payload,
+		                             const PublishOptions& opts = {});
+
+		/** @brief Convenience overload sending a single PublishItem. */
+		[[nodiscard]] Status publish(const types::PublishItem& item,
+		                             const PublishOptions& opts = {}) {
+			return publish(item.topic, item.payload, opts);
+		}
+
+		/**
+		 * @brief Sends multiple PUBLISH items sharing @p opts.
+		 * @details Uses per-subscriber unicast when configured (or for a single tracked subscriber
+		 *          if enabled), otherwise sends via transport_.send_topic(). Splits across
+		 *          multiple datagrams if @p items exceeds frame/MTU limits.
+		 * @return Status::Ok, Status::BadValue if @p items is empty, or an encoding/transport
+		 *         error (with unicast fan-out, the last error).
+		 */
+		[[nodiscard]] Status publish_multiple(helpers::Span<const types::PublishItem> items,
+		                                      const PublishOptions& opts = {});
+
+		/**
+		 * @brief Records the subscription locally, joins the topic group (if supported), and
+		 *        broadcasts SUBSCRIBE.
+		 * @note Intended for topics chosen at runtime. For a compile-time set, prefer
+		 *       LICOM_DEFINE_TOPIC_ENDPOINTS() with subscribe_topics().
+		 * @return Status::NoResources if the local subscription set is full, a transport error
+		 *         from join_topic()/send_broadcast(), or an encoding/transport error.
+		 */
+		[[nodiscard]] Status subscribe(types::TopicId topic, const ControlOptions& opts = {});
+
+		/**
+		 * @brief Records multiple subscriptions locally, joins their topic groups (if supported),
+		 *        and broadcasts SUBSCRIBE sections sharing @p opts.
+		 * @details Rolls back local subscription and group-join changes on failure so state stays
+		 *          consistent; splits across multiple datagrams if @p topics exceeds frame/MTU
+		 *          limits.
+		 * @note Intended for topics chosen at runtime. For a compile-time set, prefer
+		 *       LICOM_DEFINE_TOPIC_ENDPOINTS() with subscribe_topics().
+		 * @return Status::Ok, Status::BadValue if @p topics is empty, Status::NoResources if the
+		 *         local subscription set is full, or an encoding/transport error.
+		 */
+		[[nodiscard]] Status subscribe_multiple(helpers::Span<const types::TopicId> topics,
+		                                        const ControlOptions& opts = {});
+
+		/**
+		 * @brief Broadcasts SUBSCRIBE(U=1), leaves the topic group, and removes the local
+		 *        subscription.
+		 * @return Status::Ok, or an encoding/transport error from send_broadcast().
+		 */
+		[[nodiscard]] Status unsubscribe(types::TopicId topic, const ControlOptions& opts = {});
+
+		/**
+		 * @brief Broadcasts SUBSCRIBE(U=1) sections sharing @p opts, leaves the topic groups,
+		 *        and removes the local subscriptions.
+		 * @details Splits across multiple datagrams if @p topics exceeds frame/MTU limits.
+		 *          Local state and group memberships are left as-is if a broadcast fails after
+		 *          partial delivery, and already-joined groups are still left locally.
+		 * @return Status::Ok, Status::BadValue if @p topics is empty, or an encoding/transport
+		 *         error from send_broadcast().
+		 */
+		[[nodiscard]] Status unsubscribe_multiple(helpers::Span<const types::TopicId> topics,
+		                                          const ControlOptions& opts = {});
+
+#if LICOM_ENABLE_SUBSCRIBER_TRACKING
+		/**
+		 * @brief Registers a topic as being served by this node.
+		 * @return Status::Ok (including if already registered), or Status::NoResources if the
+		 *         publisher topic table is full.
+		 */
+		[[nodiscard]] Status register_served_topic(types::TopicId topic);
+
+		/** @brief Unregisters a topic as being served by this node. Returns true if it existed. */
+		bool unregister_served_topic(types::TopicId topic);
+#endif
+
+		// --- Messaging (srv=0) ---
 
 		/**
 		 * @brief Sends a reliable unicast MESSAGE-service REQUEST and tracks it in the
@@ -317,8 +416,10 @@ namespace licom {
 		}
 
 #if LICOM_ENABLE_RPC
+		// --- RPC Service (srv=1) ---
+
 		/**
-		 * @brief Calls a remote RPC endpoint with default Options.
+		 * @brief Calls a remote RPC endpoint with default options.
 		 * @tparam OnOk   Happy-path handler: `Fn(Ret...)` or `Fn(Ret..., const
 		 * ResponseRxContext&)`.
 		 * @tparam Second Optional app-level error handler (`ResponseStatus`, `Span`, optional
@@ -332,9 +433,9 @@ namespace licom {
 		 * @return Status::Ok, an encoding error, or any error returned by request dispatch.
 		 */
 		template <auto OnOk, auto Second = nullptr, auto Third = nullptr, typename... Args>
-		[[nodiscard]] Status rpc_fast(types::NodeId dest_id, types::EndpointId endpoint_id,
+		[[nodiscard]] Status rpc(types::NodeId dest_id, types::EndpointId endpoint_id,
 		                              const Args&... args) {
-			return rpc<OnOk, Second, Third>(dest_id, endpoint_id, RequestOptions{}, args...);
+			return rpc_opts<OnOk, Second, Third>(dest_id, endpoint_id, RequestOptions{}, args...);
 		}
 
 		/**
@@ -355,7 +456,7 @@ namespace licom {
 		 * @return Status::Ok, an encoding error, or any error returned by send_request().
 		 */
 		template <auto OnOk, auto Second = nullptr, auto Third = nullptr, typename... Args>
-		[[nodiscard]] Status rpc(types::NodeId dest_id, types::EndpointId endpoint_id,
+		[[nodiscard]] Status rpc_opts(types::NodeId dest_id, types::EndpointId endpoint_id,
 		                         const RequestOptions& opts, const Args&... args) {
 			std::array<std::uint8_t, LICOM_MAX_MESSAGE> arg_buf{};
 			wire::Writer wire_out(arg_buf.data(), arg_buf.size());
@@ -374,8 +475,21 @@ namespace licom {
 			                    &services::rpc_response_thunk<OnOk, Second, Third>, on_fail, opts);
 		}
 
+		/**
+		 * @brief Queries the remote RPC introspection endpoint (`0xFFFF`) with explicit @p opts.
+		 * @tparam OnOk   Happy-path handler: `Fn(const RpcInspectResult&)` or
+		 *                `Fn(const RpcInspectResult&, const ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler or `RequestFailureCallback`.
+		 * @tparam Third  Optional `RequestFailureCallback` when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id     Target peer NodeId.
+		 * @param opts        Request options (priority, timing, security, timeout_ms, user_ctx).
+		 * @param start_index Zero-based descriptor offset.
+		 * @param max_entries Maximum descriptors to return (`0` = no explicit cap).
+		 * @return Status::Ok, Status::NoResources, or any error returned by send_request().
+		 */
 		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
-		[[nodiscard]] Status rpc_inspect(types::NodeId dest_id, const RequestOptions& opts,
+		[[nodiscard]] Status rpc_inspect_opts(types::NodeId dest_id, const RequestOptions& opts,
 		                                 std::uint16_t start_index = 0u,
 		                                 std::uint16_t max_entries = 0u) {
 			std::array<std::uint8_t, 8u> arg_buf{};
@@ -400,15 +514,17 @@ namespace licom {
 			                    &services::rpc_inspect_thunk<OnOk, Second, Third>, on_fail, opts);
 		}
 
+		/** @brief Queries the remote RPC introspection endpoint (`0xFFFF`) with default Options. */
 		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
-		[[nodiscard]] Status rpc_inspect_fast(types::NodeId dest_id, std::uint16_t start_index = 0u,
+		[[nodiscard]] Status rpc_inspect(types::NodeId dest_id, std::uint16_t start_index = 0u,
 		                                      std::uint16_t max_entries = 0u) {
-			return rpc_inspect<OnOk, Second, Third>(dest_id, RequestOptions{}, start_index,
+			return rpc_inspect_opts<OnOk, Second, Third>(dest_id, RequestOptions{}, start_index,
 			                                        max_entries);
 		}
 #endif // LICOM_ENABLE_RPC
 
 #if LICOM_ENABLE_PARAM
+		// --- PARAM Service (srv=2) ---
 		/**
 		 * @brief Reads a remote PARAM endpoint with default Options.
 		 * @tparam OnOk   Happy-path handler: `Fn(Val)` or `Fn(Val, const ResponseRxContext&)`.
@@ -422,8 +538,8 @@ namespace licom {
 		 * @return Status::Ok, or any error returned by send_request().
 		 */
 		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
-		[[nodiscard]] Status param_read_fast(types::NodeId dest_id, types::EndpointId endpoint_id) {
-			return param_read<OnOk, Second, Third>(dest_id, endpoint_id, RequestOptions{});
+		[[nodiscard]] Status param_read(types::NodeId dest_id, types::EndpointId endpoint_id) {
+			return param_read_opts<OnOk, Second, Third>(dest_id, endpoint_id, RequestOptions{});
 		}
 
 		/**
@@ -442,7 +558,7 @@ namespace licom {
 		 * @return Status::Ok, or any error returned by send_request().
 		 */
 		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
-		[[nodiscard]] Status param_read(types::NodeId dest_id, types::EndpointId endpoint_id,
+		[[nodiscard]] Status param_read_opts(types::NodeId dest_id, types::EndpointId endpoint_id,
 		                                const RequestOptions& opts) {
 			constexpr state::RequestFailureCallback on_fail =
 				services::pick_transport_handler<Second, Third>();
@@ -467,9 +583,9 @@ namespace licom {
 		 * @return Status::Ok, an encoding error, or any error returned by send_request().
 		 */
 		template <auto OnOk, auto Second = nullptr, auto Third = nullptr, typename Val>
-		[[nodiscard]] Status param_write_fast(types::NodeId dest_id, types::EndpointId endpoint_id,
+		[[nodiscard]] Status param_write(types::NodeId dest_id, types::EndpointId endpoint_id,
 		                                      const Val& value) {
-			return param_write<OnOk, Second, Third>(dest_id, endpoint_id, RequestOptions{}, value);
+			return param_write_opts<OnOk, Second, Third>(dest_id, endpoint_id, RequestOptions{}, value);
 		}
 
 		/**
@@ -491,7 +607,7 @@ namespace licom {
 		 * @return Status::Ok, an encoding error, or any error returned by send_request().
 		 */
 		template <auto OnOk, auto Second = nullptr, auto Third = nullptr, typename Val>
-		[[nodiscard]] Status param_write(types::NodeId dest_id, types::EndpointId endpoint_id,
+		[[nodiscard]] Status param_write_opts(types::NodeId dest_id, types::EndpointId endpoint_id,
 		                                 const RequestOptions& opts, const Val& value) {
 			std::array<std::uint8_t, LICOM_MAX_MESSAGE> arg_buf{};
 			wire::Writer wire_out(arg_buf.data(), arg_buf.size());
@@ -525,7 +641,7 @@ namespace licom {
 		 * @return Status::Ok, Status::NoResources, or any error returned by send_request().
 		 */
 		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
-		[[nodiscard]] Status param_inspect(types::NodeId dest_id, const RequestOptions& opts,
+		[[nodiscard]] Status param_inspect_opts(types::NodeId dest_id, const RequestOptions& opts,
 		                                   std::uint16_t start_index = 0u,
 		                                   std::uint16_t max_entries = 0u) {
 			std::array<std::uint8_t, 8u> arg_buf{};
@@ -563,17 +679,19 @@ namespace licom {
 		 * @return Status::Ok, Status::NoResources, or any error returned by send_request().
 		 */
 		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
-		[[nodiscard]] Status param_inspect_fast(types::NodeId dest_id,
+		[[nodiscard]] Status param_inspect(types::NodeId dest_id,
 		                                        std::uint16_t start_index = 0u,
 		                                        std::uint16_t max_entries = 0u) {
-			return param_inspect<OnOk, Second, Third>(dest_id, RequestOptions{}, start_index,
+			return param_inspect_opts<OnOk, Second, Third>(dest_id, RequestOptions{}, start_index,
 			                                          max_entries);
 		}
 #endif // LICOM_ENABLE_PARAM
 
 #if LICOM_ENABLE_DIAG
+		// --- DIAG Service (srv=3) ---
+
 		/** @brief Returns the node's cumulative diagnostic counters. */
-		[[nodiscard]] const services::DiagCounters& diag_counters() const noexcept {
+		[[nodiscard]] const services::DiagCounters& local_diag_counters() const noexcept {
 			return diag_counters_;
 		}
 
@@ -727,76 +845,212 @@ namespace licom {
 		}
 #endif // LICOM_ENABLE_DIAG
 
-		/**
-		 * @brief Sends a single-topic PUBLISH datagram.
-		 * @details Uses per-subscriber unicast when configured (or for a single tracked subscriber
-		 *          if enabled), otherwise sends via transport_.send_topic().
-		 * @return Status::Ok, or an encoding/transport error (with unicast fan-out, the last
-		 *         error).
-		 */
-		[[nodiscard]] Status publish(types::TopicId topic,
-		                             helpers::Span<const std::uint8_t> payload,
-		                             const PublishOptions& opts = {});
+#if LICOM_ENABLE_OTA
+		// --- OTA Service (srv=5) ---
 
-		/** @brief Convenience overload sending a single PublishItem. */
-		[[nodiscard]] Status publish(const types::PublishItem& item,
-		                             const PublishOptions& opts = {}) {
-			return publish(item.topic, item.payload, opts);
+		/**
+		 * @brief Starts an OTA firmware update session on a remote peer (`BEGIN`, `0x0000`).
+		 * @details Defaults to low priority (`Priority::lowest()`) and extended timeout
+		 *          (`kDefaultOtaRequestTimeoutMs`) when `opts.timeout_ms == 0`.
+		 * @tparam OnOk   Happy-path handler: `Fn(const services::OtaBeginResult&)` or
+		 *                `Fn(const services::OtaBeginResult&, const ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler or `RequestFailureCallback`.
+		 * @tparam Third  Optional `RequestFailureCallback` when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id                 Target peer NodeId.
+		 * @param image_size              Total firmware image size in bytes.
+		 * @param requested_max_chunk     Preferred maximum chunk size in bytes.
+		 * @param target_firmware_version Target firmware version identifier.
+		 * @param digest                  Expected image digest bytes (e.g. SHA-256 or CRC-32).
+		 * @param opts                    Request options.
+		 * @return Status::Ok, Status::NoResources, or any error returned by send_request().
+		 */
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
+		[[nodiscard]] Status ota_begin(types::NodeId dest_id, std::uint32_t image_size,
+		                               std::uint16_t requested_max_chunk,
+		                               std::uint32_t target_firmware_version,
+		                               helpers::Span<const std::uint8_t> digest,
+		                               RequestOptions opts = {}) {
+			if (opts.prio == types::Priority::default_value()) {
+				opts.prio = types::Priority::lowest();
+			}
+			if (opts.timeout_ms == 0u) {
+				opts.timeout_ms = services::kDefaultOtaRequestTimeoutMs;
+			}
+			std::array<std::uint8_t, LICOM_MAX_MESSAGE> arg_buf{};
+			wire::Writer wire_out(arg_buf.data(), arg_buf.size());
+			simpleargs::ArgsWriter writer(wire_out);
+			writer.put(image_size);
+			writer.put(requested_max_chunk);
+			writer.put(target_firmware_version);
+			writer.put_bytes(digest);
+			if (!writer.ok()) {
+				return Status::NoResources;
+			}
+			constexpr state::RequestFailureCallback on_fail =
+				services::pick_transport_handler<Second, Third>();
+			return send_request(types::ApplicationService::ota(), dest_id,
+			                    types::EndpointId(services::kOtaBeginEndpointId),
+			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
+			                    &services::ota_begin_thunk<OnOk, Second, Third>, on_fail, opts);
 		}
 
 		/**
-		 * @brief Sends multiple PUBLISH items sharing @p opts.
-		 * @details Uses per-subscriber unicast when configured (or for a single tracked subscriber
-		 *          if enabled), otherwise sends via transport_.send_topic(). Splits across
-		 *          multiple datagrams if @p items exceeds frame/MTU limits.
-		 * @return Status::Ok, Status::BadValue if @p items is empty, or an encoding/transport
-		 *         error (with unicast fan-out, the last error).
+		 * @brief Sends a firmware chunk to an active remote OTA session (`CHUNK`, `0x0001`).
+		 * @details Defaults to low priority (`Priority::lowest()`) and extended timeout
+		 *          (`kDefaultOtaRequestTimeoutMs`) when `opts.timeout_ms == 0`.
+		 * @tparam OnOk   Happy-path handler: `Fn(std::uint32_t)` or
+		 *                `Fn(std::uint32_t, const ResponseRxContext&)` receiving the next
+		 *                expected byte offset.
+		 * @tparam Second Optional app-level error handler or `RequestFailureCallback`.
+		 * @tparam Third  Optional `RequestFailureCallback` when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id    Target peer NodeId.
+		 * @param session_id Active OTA session ID returned by `ota_begin()`.
+		 * @param offset     Zero-based byte offset of @p data.
+		 * @param data       Firmware chunk bytes.
+		 * @param opts       Request options.
+		 * @return Status::Ok, Status::NoResources, or any error returned by send_request().
 		 */
-		[[nodiscard]] Status publish_multiple(helpers::Span<const types::PublishItem> items,
-		                                      const PublishOptions& opts = {});
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
+		[[nodiscard]] Status ota_chunk(types::NodeId dest_id, std::uint16_t session_id,
+		                               std::uint32_t offset,
+		                               helpers::Span<const std::uint8_t> data,
+		                               RequestOptions opts = {}) {
+			if (opts.prio == types::Priority::default_value()) {
+				opts.prio = types::Priority::lowest();
+			}
+			if (opts.timeout_ms == 0u) {
+				opts.timeout_ms = services::kDefaultOtaRequestTimeoutMs;
+			}
+			std::array<std::uint8_t, LICOM_MAX_MESSAGE> arg_buf{};
+			wire::Writer wire_out(arg_buf.data(), arg_buf.size());
+			simpleargs::ArgsWriter writer(wire_out);
+			writer.put(session_id);
+			writer.put(offset);
+			writer.put_bytes(data);
+			if (!writer.ok()) {
+				return Status::NoResources;
+			}
+			constexpr state::RequestFailureCallback on_fail =
+				services::pick_transport_handler<Second, Third>();
+			return send_request(types::ApplicationService::ota(), dest_id,
+			                    types::EndpointId(services::kOtaChunkEndpointId),
+			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
+			                    &services::ota_chunk_thunk<OnOk, Second, Third>, on_fail, opts);
+		}
 
 		/**
-		 * @brief Records the subscription locally, joins the topic group (if supported), and
-		 *        broadcasts SUBSCRIBE.
-		 * @note Intended for topics chosen at runtime. For a compile-time set, prefer
-		 *       LICOM_DEFINE_TOPICS() with subscribe_topics().
-		 * @return Status::NoResources if the local subscription set is full, a transport error
-		 *         from join_topic()/send_broadcast(), or an encoding/transport error.
+		 * @brief Verifies and activates a completed remote OTA image (`VERIFY`, `0x0002`).
+		 * @details Defaults to low priority (`Priority::lowest()`) and extended timeout
+		 *          (`kDefaultOtaRequestTimeoutMs`) when `opts.timeout_ms == 0`.
+		 * @tparam OnOk   Happy-path handler: `Fn()` or `Fn(const ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler or `RequestFailureCallback`.
+		 * @tparam Third  Optional `RequestFailureCallback` when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id    Target peer NodeId.
+		 * @param session_id Active OTA session ID returned by `ota_begin()`.
+		 * @param opts       Request options.
+		 * @return Status::Ok, Status::NoResources, or any error returned by send_request().
 		 */
-		[[nodiscard]] Status subscribe(types::TopicId topic, const ControlOptions& opts = {});
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
+		[[nodiscard]] Status ota_verify(types::NodeId dest_id, std::uint16_t session_id,
+		                                RequestOptions opts = {}) {
+			if (opts.prio == types::Priority::default_value()) {
+				opts.prio = types::Priority::lowest();
+			}
+			if (opts.timeout_ms == 0u) {
+				opts.timeout_ms = services::kDefaultOtaRequestTimeoutMs;
+			}
+			std::array<std::uint8_t, simpleargs::encoded_size(simpleargs::Type::u16())> arg_buf{};
+			wire::Writer wire_out(arg_buf.data(), arg_buf.size());
+			simpleargs::ArgsWriter writer(wire_out);
+			writer.put(session_id);
+			if (!writer.ok()) {
+				return Status::NoResources;
+			}
+			constexpr state::RequestFailureCallback on_fail =
+				services::pick_transport_handler<Second, Third>();
+			return send_request(types::ApplicationService::ota(), dest_id,
+			                    types::EndpointId(services::kOtaVerifyEndpointId),
+			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
+			                    &services::ota_void_thunk<OnOk, Second, Third>, on_fail, opts);
+		}
 
 		/**
-		 * @brief Records multiple subscriptions locally, joins their topic groups (if supported),
-		 *        and broadcasts SUBSCRIBE sections sharing @p opts.
-		 * @details Rolls back local subscription and group-join changes on failure so state stays
-		 *          consistent; splits across multiple datagrams if @p topics exceeds frame/MTU
-		 *          limits.
-		 * @note Intended for topics chosen at runtime. For a compile-time set, prefer
-		 *       LICOM_DEFINE_TOPICS() with subscribe_topics().
-		 * @return Status::Ok, Status::BadValue if @p topics is empty, Status::NoResources if the
-		 *         local subscription set is full, or an encoding/transport error.
+		 * @brief Aborts an active remote OTA session (`ABORT`, `0x0003`).
+		 * @details Defaults to low priority (`Priority::lowest()`) and extended timeout
+		 *          (`kDefaultOtaRequestTimeoutMs`) when `opts.timeout_ms == 0`.
+		 * @tparam OnOk   Happy-path handler: `Fn()` or `Fn(const ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler or `RequestFailureCallback`.
+		 * @tparam Third  Optional `RequestFailureCallback` when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id    Target peer NodeId.
+		 * @param session_id Active OTA session ID returned by `ota_begin()`.
+		 * @param opts       Request options.
+		 * @return Status::Ok, Status::NoResources, or any error returned by send_request().
 		 */
-		[[nodiscard]] Status subscribe_multiple(helpers::Span<const types::TopicId> topics,
-		                                        const ControlOptions& opts = {});
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
+		[[nodiscard]] Status ota_abort(types::NodeId dest_id, std::uint16_t session_id,
+		                               RequestOptions opts = {}) {
+			if (opts.prio == types::Priority::default_value()) {
+				opts.prio = types::Priority::lowest();
+			}
+			if (opts.timeout_ms == 0u) {
+				opts.timeout_ms = services::kDefaultOtaRequestTimeoutMs;
+			}
+			std::array<std::uint8_t, simpleargs::encoded_size(simpleargs::Type::u16())> arg_buf{};
+			wire::Writer wire_out(arg_buf.data(), arg_buf.size());
+			simpleargs::ArgsWriter writer(wire_out);
+			writer.put(session_id);
+			if (!writer.ok()) {
+				return Status::NoResources;
+			}
+			constexpr state::RequestFailureCallback on_fail =
+				services::pick_transport_handler<Second, Third>();
+			return send_request(types::ApplicationService::ota(), dest_id,
+			                    types::EndpointId(services::kOtaAbortEndpointId),
+			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
+			                    &services::ota_void_thunk<OnOk, Second, Third>, on_fail, opts);
+		}
 
 		/**
-		 * @brief Broadcasts SUBSCRIBE(U=1), leaves the topic group, and removes the local
-		 *        subscription.
-		 * @return Status::Ok, or an encoding/transport error from send_broadcast().
+		 * @brief Performs a complete, library-managed OTA firmware update
+		 *        (`BEGIN` -> `CHUNK`... -> `VERIFY`) without caller-side chunk orchestration.
+		 * @details @p image and @p digest must remain valid until the completion or failure
+		 *          callback is invoked. Only one managed `ota_update()` may be active per Node at
+		 *          a time (returns `Status::Busy` if already in progress).
+		 * @tparam OnOk   Happy-path handler: `Fn()` or `Fn(const ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler or `RequestFailureCallback`.
+		 * @tparam Third  Optional `RequestFailureCallback` when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id                 Target peer NodeId.
+		 * @param image                   Complete firmware image bytes.
+		 * @param target_firmware_version Target firmware version identifier.
+		 * @param digest                  Expected image digest bytes (e.g. SHA-256 or CRC-32).
+		 * @param requested_max_chunk     Preferred max chunk size (`0` = auto-select from link).
+		 * @param opts                    Request options.
+		 * @return Status::Ok, Status::Busy, Status::BadValue, or any error from send_request().
 		 */
-		[[nodiscard]] Status unsubscribe(types::TopicId topic, const ControlOptions& opts = {});
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
+		[[nodiscard]] Status ota_update(types::NodeId dest_id,
+		                                helpers::Span<const std::uint8_t> image,
+		                                std::uint32_t target_firmware_version,
+		                                helpers::Span<const std::uint8_t> digest,
+		                                std::uint16_t requested_max_chunk = 0u,
+		                                RequestOptions opts = {}) {
+			constexpr state::RequestFailureCallback on_fail =
+				services::pick_transport_handler<Second, Third>();
+			return start_ota_update(dest_id, image, target_firmware_version, digest,
+			                        requested_max_chunk,
+			                        &services::ota_void_thunk<OnOk, Second, Third>, on_fail, opts);
+		}
 
-		/**
-		 * @brief Broadcasts SUBSCRIBE(U=1) sections sharing @p opts, leaves the topic groups,
-		 *        and removes the local subscriptions.
-		 * @details Splits across multiple datagrams if @p topics exceeds frame/MTU limits.
-		 *          Local state and group memberships are left as-is if a broadcast fails after
-		 *          partial delivery, and already-joined groups are still left locally.
-		 * @return Status::Ok, Status::BadValue if @p topics is empty, or an encoding/transport
-		 *         error from send_broadcast().
-		 */
-		[[nodiscard]] Status unsubscribe_multiple(helpers::Span<const types::TopicId> topics,
-		                                          const ControlOptions& opts = {});
+		/** @brief Returns true if a managed client `ota_update()` transfer is currently active. */
+		[[nodiscard]] bool ota_update_in_progress() const noexcept {
+			return ota_client_.phase != OtaClientTransfer::Phase::Idle;
+		}
+#endif // LICOM_ENABLE_OTA
 
 		// --- Discovery & Low-level TX ---
 
@@ -851,24 +1105,15 @@ namespace licom {
 		 */
 		[[nodiscard]] std::size_t effective_max_rx(types::NodeId dest) const;
 
-#if LICOM_ENABLE_SUBSCRIBER_TRACKING
-		/**
-		 * @brief Registers a topic as being served by this node.
-		 * @return Status::Ok (including if already registered), or Status::NoResources if the
-		 *         publisher topic table is full.
-		 */
-		[[nodiscard]] Status register_served_topic(types::TopicId topic);
-
-		/** @brief Unregisters a topic as being served by this node. Returns true if it existed. */
-		bool unregister_served_topic(types::TopicId topic);
-#endif
-
 		// --- Introspection ---
 
 		[[nodiscard]] IdentityState identity_state() const {
 			return identity_state_;
 		}
 
+		/**
+		 * @brief Returns the link state. SHALL ONLY BE MODIFIED WHEN DEBUGGING AND FOR ADVANCED USE CASES.
+		 */
 		[[nodiscard]] state::LinkState& state() {
 			return state_;
 		}
@@ -886,9 +1131,9 @@ namespace licom {
 		/** @brief Records an accepted sequence number in the sender's duplicate window. */
 		void mark_seen(const wire::CommonHeader& header);
 #if LICOM_RX_QUEUE_SLOTS > 0
-		using RxQueueType = state::RxQueue<kRxQueueSlots, kPriorityLevels,
-		                                   kRxEvictOnFull ? kRxRealtimeReserved : 0u,
-		                                   kRxEvictOnFull, kSchedBurstLimit>;
+		using RxQueueType = state::RxQueue<config::kRxQueueSlots, config::kPriorityLevels,
+		                                   config::kRxEvictOnFull ? config::kRxRealtimeReserved : 0u,
+		                                   config::kRxEvictOnFull, config::kSchedBurstLimit>;
 		[[nodiscard]] Status poll_queued();
 		/** @brief Reads up to kRxIngestLimit datagrams; @p idle is set on WouldBlock. */
 		[[nodiscard]] Status ingest(bool& idle);
@@ -991,7 +1236,7 @@ namespace licom {
 
 		template <auto OnFail>
 		static void message_failure_thunk(types::NackReason reason,
-		                                  const RequestFailureRxContext& ctx) {
+		                                  const RequestFailureContext& ctx) {
 			if constexpr (!std::is_same_v<decltype(OnFail), std::nullptr_t>) {
 				OnFail(reason, ctx);
 			}
@@ -1014,7 +1259,7 @@ namespace licom {
 			state::ReplayWindow<types::CryptoSequence> window{};
 		};
 
-		static constexpr std::size_t kMaxCryptoReplaySlots = kMaxPeers * 2u;
+		static constexpr std::size_t kMaxCryptoReplaySlots = config::kMaxPeers * 2u;
 
 		[[nodiscard]] CryptoReplaySlot*
 		find_crypto_replay(types::NodeId sender, std::uint8_t key_id, types::RestartEpoch epoch);
@@ -1073,7 +1318,7 @@ namespace licom {
 		void remember_timing_nack(const wire::CommonHeader& header);
 		[[nodiscard]] bool was_timing_nacked(const wire::CommonHeader& header) const;
 
-		std::array<TimingNack, kMaxInflight> timing_nacks_{};
+		std::array<TimingNack, config::kMaxInflight> timing_nacks_{};
 		std::size_t next_timing_nack_ = 0u;
 
 		// UPDATE_DEADLINE supervision, one slot per (sender, topic).
@@ -1091,7 +1336,7 @@ namespace licom {
 		void clear_update_watches_for(types::NodeId sender);
 		void clear_update_watches_for_topic(types::TopicId topic);
 
-		std::array<UpdateWatch, kMaxUpdateDeadlines> update_watches_{};
+		std::array<UpdateWatch, config::kMaxUpdateDeadlines> update_watches_{};
 		std::uint32_t rx_time_us_ = 0u;  // Reception time of the message being dispatched.
 		std::uint32_t delivery_us_ = 0u; // Time its dispatch started.
 		DeadlineMissCallback on_deadline_miss_ = nullptr;
@@ -1111,13 +1356,91 @@ namespace licom {
 		                                           helpers::Span<std::uint8_t> resp_buf,
 		                                           std::size_t& resp_len,
 		                                           const RequestRxContext& ctx);
-#endif
 
-
-#if LICOM_ENABLE_DIAG
 		std::uint32_t boot_ms_ = 0u;
 		services::DiagCounters diag_counters_{};
 		bool pending_diag_reset_ = false;
+#endif
+
+#if LICOM_ENABLE_OTA
+		struct OtaSessionState {
+			bool active = false;
+			std::uint16_t session_id = 0u;
+			types::NodeId owner{};
+			std::uint32_t image_size = 0u;
+			std::uint32_t target_version = 0u;
+			std::uint16_t accepted_max_chunk = 0u;
+			std::uint32_t expected_offset = 0u;
+			std::uint32_t last_activity_ms = 0u;
+			std::array<std::uint8_t, services::kOtaMaxDigestSize> digest{};
+			std::size_t digest_len = 0u;
+		};
+
+		template <std::uint16_t EndpointId>
+		static types::ResponseStatus ota_trampoline(helpers::Span<const std::uint8_t> payload,
+		                                            helpers::Span<std::uint8_t> out_buf,
+		                                            std::size_t& out_len,
+		                                            const RequestRxContext& ctx);
+		[[nodiscard]] static std::array<state::EndpointEntry, 4u>
+		make_builtin_ota_table(Node* self);
+		types::ResponseStatus handle_ota_endpoint(types::EndpointId endpoint_id,
+		                                          helpers::Span<const std::uint8_t> req_payload,
+		                                          helpers::Span<std::uint8_t> resp_buf,
+		                                          std::size_t& resp_len,
+		                                          const RequestRxContext& ctx);
+		void clear_ota_session();
+		void expire_ota_session(std::uint32_t now_ms);
+
+		OtaSessionState ota_session_{};
+		std::uint16_t next_ota_session_id_ = 1u;
+
+		struct OtaClientTransfer {
+			enum class Phase : std::uint8_t {
+				Idle = 0,
+				BeginSent = 1,
+				ChunkSent = 2,
+				VerifySent = 3,
+			};
+
+			Phase phase = Phase::Idle;
+			types::NodeId dest{};
+			helpers::Span<const std::uint8_t> image{};
+			std::uint16_t session_id = 0u;
+			std::uint16_t chunk_size = 0u;
+			std::uint32_t offset = 0u;
+			std::uint8_t stall_count = 0u;
+			RequestOptions opts{};
+			state::ResponseCallback on_done = nullptr;
+			state::RequestFailureCallback on_fail = nullptr;
+			void* user_ctx = nullptr;
+		};
+
+		[[nodiscard]] Status start_ota_update(types::NodeId dest_id,
+		                                      helpers::Span<const std::uint8_t> image,
+		                                      std::uint32_t target_firmware_version,
+		                                      helpers::Span<const std::uint8_t> digest,
+		                                      std::uint16_t requested_max_chunk,
+		                                      state::ResponseCallback on_done,
+		                                      state::RequestFailureCallback on_fail,
+		                                      RequestOptions opts);
+		void send_next_ota_update_chunk();
+		void finish_ota_update_err(types::ResponseStatus status,
+		                           helpers::Span<const std::uint8_t> payload,
+		                           const ResponseRxContext& ctx);
+		void finish_ota_update_fail(types::NackReason reason, const RequestFailureContext& ctx);
+		static void on_ota_update_begin_resp(types::ResponseStatus status,
+		                                     helpers::Span<const std::uint8_t> payload,
+		                                     const ResponseRxContext& ctx);
+		static void on_ota_update_chunk_resp(types::ResponseStatus status,
+		                                     helpers::Span<const std::uint8_t> payload,
+		                                     const ResponseRxContext& ctx);
+		static void on_ota_update_verify_resp(types::ResponseStatus status,
+		                                      helpers::Span<const std::uint8_t> payload,
+		                                      const ResponseRxContext& ctx);
+		static void on_ota_update_fail(types::NackReason reason,
+		                               const RequestFailureContext& ctx);
+
+		OtaClientTransfer ota_client_{};
 #endif
 
 		/** @brief Table entry for @p topic, or nullptr. */
@@ -1134,7 +1457,7 @@ namespace licom {
 		void expire_local_watches(std::uint32_t now_ms);
 		void clear_local_watch(types::TopicId topic);
 
-		std::array<LocalWatch, kMaxSubscriptions> local_watches_{};
+		std::array<LocalWatch, config::kMaxSubscriptions> local_watches_{};
 
 		// Platform dependencies
 		interfaces::ITransport& transport_;

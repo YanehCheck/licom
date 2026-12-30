@@ -186,7 +186,7 @@ namespace {
 		g_cap.tx_id = ctx.tx_id;
 	}
 
-	void on_net_err(NackReason reason, const RequestFailureRxContext& ctx) {
+	void on_net_err(NackReason reason, const RequestFailureContext& ctx) {
 		g_cap.got_net_err = true;
 		g_cap.fail_reason = reason;
 		g_cap.peer = ctx.dest;
@@ -291,7 +291,7 @@ TEST_F(NodeParam, ReadInt32RoundTrip) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_PARAM_ENDPOINTS(server, LICOM_DEFINE_PARAM_ENDPOINT(1u, g_robots));
 
-	ASSERT_EQ((client.param_read_fast<on_i32_ok>(server_id, EndpointId(1u))), Status::Ok);
+	ASSERT_EQ((client.param_read<on_i32_ok>(server_id, EndpointId(1u))), Status::Ok);
 	poll_both();
 
 	EXPECT_TRUE(g_cap.got_ok);
@@ -305,7 +305,7 @@ TEST_F(NodeParam, WriteInt32UpdatesValueAndReturnsEffective) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_PARAM_ENDPOINTS(server, LICOM_DEFINE_PARAM_ENDPOINT(1u, g_robots));
 
-	ASSERT_EQ((client.param_write_fast<on_i32_ok>(server_id, EndpointId(1u), std::int32_t{ 17 })),
+	ASSERT_EQ((client.param_write<on_i32_ok>(server_id, EndpointId(1u), std::int32_t{ 17 })),
 	          Status::Ok);
 	poll_both();
 
@@ -321,7 +321,7 @@ TEST_F(NodeParam, ReadStringRoundTrip) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_PARAM_ENDPOINTS(server, LICOM_DEFINE_PARAM_ENDPOINT(2u, g_label));
 
-	ASSERT_EQ((client.param_read_fast<on_str_ok>(server_id, EndpointId(2u))), Status::Ok);
+	ASSERT_EQ((client.param_read<on_str_ok>(server_id, EndpointId(2u))), Status::Ok);
 	poll_both();
 
 	EXPECT_TRUE(g_cap.got_ok);
@@ -335,7 +335,7 @@ TEST_F(NodeParam, NonVolatileReadWriteRoundTrip) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_PARAM_ENDPOINTS(server, LICOM_DEFINE_PARAM_ENDPOINT_NV(3u, g_nv_mode));
 
-	ASSERT_EQ((client.param_write_fast<on_i32_ok>(server_id, EndpointId(3u), std::int32_t{ 2 })),
+	ASSERT_EQ((client.param_write<on_i32_ok>(server_id, EndpointId(3u), std::int32_t{ 2 })),
 	          Status::Ok);
 	poll_both();
 
@@ -351,7 +351,7 @@ TEST_F(NodeParam, ArrayReadWriteReadBackAndRejectWrongLength) {
 
 	// 1. Read initial [10, 20]
 	g_arr_cap.reset();
-	ASSERT_EQ((client.param_read_fast<on_arr_ok, on_app_err>(server_id, EndpointId(6u))),
+	ASSERT_EQ((client.param_read<on_arr_ok, on_app_err>(server_id, EndpointId(6u))),
 	          Status::Ok);
 	poll_both();
 	ASSERT_TRUE(g_arr_cap.got_ok);
@@ -362,7 +362,7 @@ TEST_F(NodeParam, ArrayReadWriteReadBackAndRejectWrongLength) {
 	// 2. Write [99, 100] and check effective reply
 	g_arr_cap.reset();
 	const std::array<std::int32_t, 2u> next{ 99, 100 };
-	ASSERT_EQ((client.param_write_fast<on_arr_ok, on_app_err>(
+	ASSERT_EQ((client.param_write<on_arr_ok, on_app_err>(
 				  server_id, EndpointId(6u),
 				  helpers::Span<const std::int32_t>(next.data(), next.size()))),
 	          Status::Ok);
@@ -378,7 +378,7 @@ TEST_F(NodeParam, ArrayReadWriteReadBackAndRejectWrongLength) {
 	g_cap.reset();
 	g_arr_cap.reset();
 	const std::array<std::int32_t, 3u> bad_len{ 1, 2, 3 };
-	ASSERT_EQ((client.param_write_fast<on_arr_ok, on_app_err>(
+	ASSERT_EQ((client.param_write<on_arr_ok, on_app_err>(
 				  server_id, EndpointId(6u),
 				  helpers::Span<const std::int32_t>(bad_len.data(), bad_len.size()))),
 	          Status::Ok);
@@ -389,7 +389,7 @@ TEST_F(NodeParam, ArrayReadWriteReadBackAndRejectWrongLength) {
 
 	// 4. Read back from client to confirm [99, 100] stayed intact
 	g_arr_cap.reset();
-	ASSERT_EQ((client.param_read_fast<on_arr_ok, on_app_err>(server_id, EndpointId(6u))),
+	ASSERT_EQ((client.param_read<on_arr_ok, on_app_err>(server_id, EndpointId(6u))),
 	          Status::Ok);
 	poll_both();
 	ASSERT_TRUE(g_arr_cap.got_ok);
@@ -408,14 +408,14 @@ TEST_F(NodeParam, EndToEndInspectUpdateVerifyAndReadBack) {
 	                             LICOM_DEFINE_PARAM_ENDPOINT(6u, g_pair));
 
 	// Discover all params via 0xFFFF
-	ASSERT_EQ((client.param_inspect_fast<on_inspect_ok>(server_id)), Status::Ok);
+	ASSERT_EQ((client.param_inspect<on_inspect_ok>(server_id)), Status::Ok);
 	poll_both();
 	ASSERT_TRUE(g_insp.got_ok);
 	ASSERT_EQ(g_insp.total, 4u);
 	ASSERT_EQ(g_insp.count, 4u);
 
 	// Update g_robots validly, then try an invalid write, then read back
-	ASSERT_EQ((client.param_write_fast<on_i32_ok, on_app_err>(server_id, EndpointId(1u),
+	ASSERT_EQ((client.param_write<on_i32_ok, on_app_err>(server_id, EndpointId(1u),
 	                                                          std::int32_t{ 55 })),
 	          Status::Ok);
 	poll_both();
@@ -423,7 +423,7 @@ TEST_F(NodeParam, EndToEndInspectUpdateVerifyAndReadBack) {
 	EXPECT_EQ(g_cap.i32_val, 55);
 
 	g_cap.reset();
-	ASSERT_EQ((client.param_write_fast<on_i32_ok, on_app_err>(server_id, EndpointId(1u),
+	ASSERT_EQ((client.param_write<on_i32_ok, on_app_err>(server_id, EndpointId(1u),
 	                                                          std::int32_t{ 999 })),
 	          Status::Ok);
 	poll_both();
@@ -431,7 +431,7 @@ TEST_F(NodeParam, EndToEndInspectUpdateVerifyAndReadBack) {
 	EXPECT_EQ(g_cap.status, ResponseStatus::bad_args());
 
 	g_cap.reset();
-	ASSERT_EQ((client.param_read_fast<on_i32_ok, on_app_err>(server_id, EndpointId(1u))),
+	ASSERT_EQ((client.param_read<on_i32_ok, on_app_err>(server_id, EndpointId(1u))),
 	          Status::Ok);
 	poll_both();
 	EXPECT_TRUE(g_cap.got_ok);
@@ -439,7 +439,7 @@ TEST_F(NodeParam, EndToEndInspectUpdateVerifyAndReadBack) {
 
 	// Attempt write to read-only param, then read back unchanged
 	g_cap.reset();
-	ASSERT_EQ((client.param_write_fast<on_i32_ok, on_app_err>(server_id, EndpointId(4u),
+	ASSERT_EQ((client.param_write<on_i32_ok, on_app_err>(server_id, EndpointId(4u),
 	                                                          std::int32_t{ 0 })),
 	          Status::Ok);
 	poll_both();
@@ -447,7 +447,7 @@ TEST_F(NodeParam, EndToEndInspectUpdateVerifyAndReadBack) {
 	EXPECT_EQ(g_cap.status, ResponseStatus::bad_args());
 
 	g_cap.reset();
-	ASSERT_EQ((client.param_read_fast<on_i32_ok, on_app_err>(server_id, EndpointId(4u))),
+	ASSERT_EQ((client.param_read<on_i32_ok, on_app_err>(server_id, EndpointId(4u))),
 	          Status::Ok);
 	poll_both();
 	EXPECT_TRUE(g_cap.got_ok);
@@ -461,7 +461,7 @@ TEST_F(NodeParam, BoolVerifierAcceptsValidAndRejectsInvalid) {
 	                             LICOM_DEFINE_PARAM_ENDPOINT_V(1u, g_robots, verify_positive));
 
 	// Valid write
-	ASSERT_EQ((client.param_write_fast<on_i32_ok, on_app_err>(server_id, EndpointId(1u),
+	ASSERT_EQ((client.param_write<on_i32_ok, on_app_err>(server_id, EndpointId(1u),
 	                                                          std::int32_t{ 25 })),
 	          Status::Ok);
 	poll_both();
@@ -471,7 +471,7 @@ TEST_F(NodeParam, BoolVerifierAcceptsValidAndRejectsInvalid) {
 
 	// Invalid write leaves parameter unchanged
 	g_cap.reset();
-	ASSERT_EQ((client.param_write_fast<on_i32_ok, on_app_err>(server_id, EndpointId(1u),
+	ASSERT_EQ((client.param_write<on_i32_ok, on_app_err>(server_id, EndpointId(1u),
 	                                                          std::int32_t{ 0 })),
 	          Status::Ok);
 	poll_both();
@@ -487,7 +487,7 @@ TEST_F(NodeParam, StringViewVerifierReturnsErrorMessageOnReject) {
 	LICOM_DEFINE_PARAM_ENDPOINTS(server,
 	                             LICOM_DEFINE_PARAM_ENDPOINT_NV_V(3u, g_nv_mode, verify_mode_msg));
 
-	ASSERT_EQ((client.param_write_fast<on_i32_ok, on_app_err_ctx>(server_id, EndpointId(3u),
+	ASSERT_EQ((client.param_write<on_i32_ok, on_app_err_ctx>(server_id, EndpointId(3u),
 	                                                              std::int32_t{ 99 })),
 	          Status::Ok);
 	poll_both();
@@ -511,14 +511,14 @@ TEST_F(NodeParam, ReadOnlyAllowsReadAndRejectsWriteWithUnauthorized) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_PARAM_ENDPOINTS(server, LICOM_DEFINE_READONLY_PARAM_ENDPOINT(4u, g_ro_version));
 
-	ASSERT_EQ((client.param_read_fast<on_i32_ok, on_app_err>(server_id, EndpointId(4u))),
+	ASSERT_EQ((client.param_read<on_i32_ok, on_app_err>(server_id, EndpointId(4u))),
 	          Status::Ok);
 	poll_both();
 	EXPECT_TRUE(g_cap.got_ok);
 	EXPECT_EQ(g_cap.i32_val, 42);
 
 	g_cap.reset();
-	ASSERT_EQ((client.param_write_fast<on_i32_ok, on_app_err>(server_id, EndpointId(4u),
+	ASSERT_EQ((client.param_write<on_i32_ok, on_app_err>(server_id, EndpointId(4u),
 	                                                          std::int32_t{ 99 })),
 	          Status::Ok);
 	poll_both();
@@ -534,7 +534,7 @@ TEST_F(NodeParam, WrongWriteTypeTriggersBadArgs) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_PARAM_ENDPOINTS(server, LICOM_DEFINE_PARAM_ENDPOINT(1u, g_robots));
 
-	ASSERT_EQ((client.param_write_fast<on_i32_ok, on_app_err>(server_id, EndpointId(1u),
+	ASSERT_EQ((client.param_write<on_i32_ok, on_app_err>(server_id, EndpointId(1u),
 	                                                          std::string_view{ "oops" })),
 	          Status::Ok);
 	poll_both();
@@ -551,7 +551,7 @@ TEST_F(NodeParam, ReplyTypeMismatchTriggersAppError) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_PARAM_ENDPOINTS(server, LICOM_DEFINE_PARAM_ENDPOINT(2u, g_label));
 
-	ASSERT_EQ((client.param_read_fast<on_i32_ok, on_app_err>(server_id, EndpointId(2u))),
+	ASSERT_EQ((client.param_read<on_i32_ok, on_app_err>(server_id, EndpointId(2u))),
 	          Status::Ok);
 	poll_both();
 
@@ -566,7 +566,7 @@ TEST_F(NodeParam, AppErrorWithoutErrorHandlerIsIgnored) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_PARAM_ENDPOINTS(server, LICOM_DEFINE_READONLY_PARAM_ENDPOINT(4u, g_ro_version));
 
-	ASSERT_EQ((client.param_write_fast<on_i32_ok>(server_id, EndpointId(4u), std::int32_t{ 99 })),
+	ASSERT_EQ((client.param_write<on_i32_ok>(server_id, EndpointId(4u), std::int32_t{ 99 })),
 	          Status::Ok);
 	poll_both();
 
@@ -580,7 +580,7 @@ TEST_F(NodeParam, UnknownEndpointTriggersTransportError) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_PARAM_ENDPOINTS(server, LICOM_DEFINE_PARAM_ENDPOINT(1u, g_robots));
 
-	ASSERT_EQ((client.param_read_fast<on_i32_ok, on_net_err>(server_id, EndpointId(99u))),
+	ASSERT_EQ((client.param_read<on_i32_ok, on_net_err>(server_id, EndpointId(99u))),
 	          Status::Ok);
 	poll_both();
 
@@ -598,7 +598,7 @@ TEST_F(NodeParam, TimeoutTriggersTransportError) {
 	LICOM_DEFINE_PARAM_ENDPOINTS(server, LICOM_DEFINE_PARAM_ENDPOINT(1u, g_robots));
 
 	ASSERT_EQ(
-		(client.param_read_fast<on_i32_ok_ctx, on_app_err, on_net_err>(server_id, EndpointId(1u))),
+		(client.param_read<on_i32_ok_ctx, on_app_err, on_net_err>(server_id, EndpointId(1u))),
 		Status::Ok);
 
 	clk.advance_ms(400u); // server never polled
@@ -615,7 +615,7 @@ TEST_F(NodeParam, ThreeArgComboHappyPathWithContext) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_PARAM_ENDPOINTS(server, LICOM_DEFINE_PARAM_ENDPOINT(1u, g_robots));
 
-	ASSERT_EQ((client.param_write_fast<on_i32_ok_ctx, on_app_err, on_net_err>(
+	ASSERT_EQ((client.param_write<on_i32_ok_ctx, on_app_err, on_net_err>(
 				  server_id, EndpointId(1u), std::int32_t{ 42 })),
 	          Status::Ok);
 	poll_both();
@@ -633,7 +633,7 @@ TEST_F(NodeParam, TwoArgAppErrOnlyIgnoresTransportError) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_PARAM_ENDPOINTS(server, LICOM_DEFINE_PARAM_ENDPOINT(1u, g_robots));
 
-	ASSERT_EQ((client.param_read_fast<on_i32_ok, on_app_err>(server_id, EndpointId(99u))),
+	ASSERT_EQ((client.param_read<on_i32_ok, on_app_err>(server_id, EndpointId(99u))),
 	          Status::Ok);
 	poll_both();
 
@@ -647,7 +647,7 @@ TEST_F(NodeParam, TwoArgNetErrOnlyIgnoresAppError) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_PARAM_ENDPOINTS(server, LICOM_DEFINE_READONLY_PARAM_ENDPOINT(4u, g_ro_version));
 
-	ASSERT_EQ((client.param_write_fast<on_i32_ok, on_net_err>(server_id, EndpointId(4u),
+	ASSERT_EQ((client.param_write<on_i32_ok, on_net_err>(server_id, EndpointId(4u),
 	                                                          std::int32_t{ 10 })),
 	          Status::Ok);
 	poll_both();
@@ -664,10 +664,10 @@ TEST_F(NodeParam, ConcurrentInFlightParamsRouteToCorrectCallbacks) {
 	                             LICOM_DEFINE_READONLY_PARAM_ENDPOINT(4u, g_ro_version),
 	                             LICOM_DEFINE_PARAM_ENDPOINT_NV(3u, g_nv_mode));
 
-	ASSERT_EQ((client.param_read_fast<on_conc_robots_ok>(server_id, EndpointId(1u))), Status::Ok);
-	ASSERT_EQ((client.param_read_fast<on_conc_ro_ok>(server_id, EndpointId(4u))), Status::Ok);
+	ASSERT_EQ((client.param_read<on_conc_robots_ok>(server_id, EndpointId(1u))), Status::Ok);
+	ASSERT_EQ((client.param_read<on_conc_ro_ok>(server_id, EndpointId(4u))), Status::Ok);
 	ASSERT_EQ(
-		(client.param_write_fast<on_conc_mode_ok>(server_id, EndpointId(3u), std::int32_t{ 3 })),
+		(client.param_write<on_conc_mode_ok>(server_id, EndpointId(3u), std::int32_t{ 3 })),
 		Status::Ok);
 
 	for (int step = 0;
@@ -698,7 +698,7 @@ TEST_F(NodeParam, OversizedWriteFailsLocallyWithNoResources) {
 	LICOM_DEFINE_PARAM_ENDPOINTS(server, LICOM_DEFINE_PARAM_ENDPOINT(2u, g_label));
 
 	std::string huge(LICOM_MAX_MESSAGE + 32u, 'x');
-	EXPECT_EQ((client.param_write_fast<on_str_ok, on_app_err, on_net_err>(server_id, EndpointId(2u),
+	EXPECT_EQ((client.param_write<on_str_ok, on_app_err, on_net_err>(server_id, EndpointId(2u),
 	                                                                      std::string_view(huge))),
 	          Status::NoResources);
 	expect_idle();
@@ -717,7 +717,7 @@ TEST_F(NodeParam, DroppedFirstRequestRetriesAndSucceeds) {
 		return false;
 	});
 
-	ASSERT_EQ((client.param_write_fast<on_i32_ok, on_app_err, on_net_err>(server_id, EndpointId(1u),
+	ASSERT_EQ((client.param_write<on_i32_ok, on_app_err, on_net_err>(server_id, EndpointId(1u),
 	                                                                      std::int32_t{ 88 })),
 	          Status::Ok);
 	net.set_drop_predicate(nullptr);
@@ -744,7 +744,7 @@ TEST_F(NodeParam, IntrospectEmpty) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_PARAM_ENDPOINTS_EMPTY(server);
 
-	ASSERT_EQ((client.param_inspect_fast<on_inspect_ok, on_app_err, on_net_err>(server_id)),
+	ASSERT_EQ((client.param_inspect<on_inspect_ok, on_app_err, on_net_err>(server_id)),
 	          Status::Ok);
 	poll_both();
 
@@ -761,7 +761,7 @@ TEST_F(NodeParam, IntrospectMissingTableReturnsTransportError) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	server.set_param_endpoints({});
 
-	ASSERT_EQ((client.param_inspect_fast<on_inspect_ok, on_app_err, on_net_err>(server_id)),
+	ASSERT_EQ((client.param_inspect<on_inspect_ok, on_app_err, on_net_err>(server_id)),
 	          Status::Ok);
 	poll_both();
 
@@ -776,7 +776,7 @@ TEST_F(NodeParam, IntrospectSingleEndpointWithContext) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_PARAM_ENDPOINTS(server, LICOM_DEFINE_PARAM_ENDPOINT(1u, g_robots));
 
-	ASSERT_EQ((client.param_inspect_fast<on_inspect_ok_ctx, on_app_err, on_net_err>(server_id)),
+	ASSERT_EQ((client.param_inspect<on_inspect_ok_ctx, on_app_err, on_net_err>(server_id)),
 	          Status::Ok);
 	poll_both();
 
@@ -804,7 +804,7 @@ TEST_F(NodeParam, IntrospectFlagsAndArraySpec) {
 	                             LICOM_DEFINE_READONLY_PARAM_ENDPOINT_NV(5u, g_ro_nv_serial),
 	                             LICOM_DEFINE_PARAM_ENDPOINT(6u, g_pair));
 
-	ASSERT_EQ((client.param_inspect_fast<on_inspect_ok, on_app_err, on_net_err>(server_id)),
+	ASSERT_EQ((client.param_inspect<on_inspect_ok, on_app_err, on_net_err>(server_id)),
 	          Status::Ok);
 	poll_both();
 
@@ -835,7 +835,7 @@ TEST_F(NodeParam, IntrospectOutOfRangeStartIndexReturnsEmptyPage) {
 	ASSERT_NO_FATAL_FAILURE(connect());
 	LICOM_DEFINE_PARAM_ENDPOINTS(server, LICOM_DEFINE_PARAM_ENDPOINT(1u, g_robots));
 
-	ASSERT_EQ((client.param_inspect_fast<on_inspect_ok, on_app_err, on_net_err>(
+	ASSERT_EQ((client.param_inspect<on_inspect_ok, on_app_err, on_net_err>(
 				  server_id, /*start_index=*/5u)),
 	          Status::Ok);
 	poll_both();
@@ -871,7 +871,7 @@ TEST_F(NodeParam, IntrospectThirtyThreeUncappedAndPaginated) {
 		LICOM_DEFINE_PARAM_ENDPOINT(32u, g_robots), LICOM_DEFINE_PARAM_ENDPOINT(33u, g_robots));
 
 	// Uncapped (max_entries = 0)
-	ASSERT_EQ((client.param_inspect_fast<on_inspect_ok, on_app_err, on_net_err>(server_id)),
+	ASSERT_EQ((client.param_inspect<on_inspect_ok, on_app_err, on_net_err>(server_id)),
 	          Status::Ok);
 	poll_both();
 	ASSERT_TRUE(g_insp.got_ok);
@@ -886,7 +886,7 @@ TEST_F(NodeParam, IntrospectThirtyThreeUncappedAndPaginated) {
 
 	while (offset < total) {
 		g_insp.reset();
-		ASSERT_EQ((client.param_inspect_fast<on_inspect_ok, on_app_err, on_net_err>(
+		ASSERT_EQ((client.param_inspect<on_inspect_ok, on_app_err, on_net_err>(
 					  server_id, offset, /*max_entries=*/10u)),
 		          Status::Ok);
 		poll_both();
@@ -959,7 +959,7 @@ TEST_F(NodeParam, SecuredParamWriteOverAes128GcmRoundTrip) {
 	opts.delivery_deadline = Duration::milliseconds(50u);
 #endif
 
-	ASSERT_EQ((sec_cli.param_write<on_i32_ok_ctx, on_app_err, on_net_err>(
+	ASSERT_EQ((sec_cli.param_write_opts<on_i32_ok_ctx, on_app_err, on_net_err>(
 				  server_id, EndpointId(1u), opts, std::int32_t{ 77 })),
 	          Status::Ok);
 	ASSERT_EQ(sec_srv.poll(), Status::Ok);
