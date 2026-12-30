@@ -12,6 +12,24 @@
 
 namespace licom {
 
+#if defined(LICOM_ENABLE_DIAG) && LICOM_ENABLE_DIAG
+#define LICOM_DIAG_INC(counter) (++diag_counters_.counter)
+#define LICOM_DIAG_TX(expr)                                                                        \
+	([&]() -> Status {                                                                             \
+		const Status _diag_s = (expr);                                                             \
+		if (_diag_s == Status::Ok) {                                                               \
+			++diag_counters_.tx_messages;                                                          \
+		}                                                                                          \
+		else {                                                                                     \
+			++diag_counters_.tx_failed;                                                            \
+		}                                                                                          \
+		return _diag_s;                                                                            \
+	}())
+#else
+#define LICOM_DIAG_INC(counter) ((void) 0)
+#define LICOM_DIAG_TX(expr) (expr)
+#endif
+
 	namespace {
 
 		[[nodiscard]] bool time_reached(std::uint32_t now_ms, std::uint32_t target_ms) {
@@ -114,6 +132,10 @@ namespace licom {
 		}
 
 		const std::uint32_t now_ms = clock_.now_ms();
+#if defined(LICOM_ENABLE_DIAG) && LICOM_ENABLE_DIAG
+		boot_ms_ = now_ms;
+		diag_counters_ = {};
+#endif
 		pending_bcast_adv_reply_ = false;
 		pending_startup_solicit_ = false;
 		ttl_refresh_armed_ = false;
@@ -291,10 +313,12 @@ namespace licom {
 		});
 
 		(void) state_.requests.expire(now_ms, [this](const state::RequestEntry& expired) {
+			LICOM_DIAG_INC(request_timeouts);
 			(void) state_.inflight.remove(expired.dest, expired.seq);
 			if (expired.on_failure != nullptr) {
 				RequestFailureRxContext ctx{ expired.dest, types::ApplicationService(expired.srv),
-					                         types::TransactionId(expired.tx_id), expired.user_ctx };
+					                         types::TransactionId(expired.tx_id),
+					                         expired.user_ctx };
 				expired.on_failure(types::NackReason::unspecified(), ctx);
 			}
 		});
@@ -361,6 +385,7 @@ namespace licom {
 				}
 
 				if (entry.tx_count >= state::InflightTable::kMaxTransmissions) {
+					LICOM_DIAG_INC(request_timeouts);
 					const types::NodeId dest = entry.dest;
 					const types::SequenceNumber seq = entry.seq;
 					entry = state::InflightEntry{};
@@ -387,11 +412,12 @@ namespace licom {
 #endif
 
 				state::InflightTable::schedule_next_retry(entry, now_ms);
+				LICOM_DIAG_INC(retransmissions);
 
-				(void) transport_.send_unicast(
+				(void) LICOM_DIAG_TX(transport_.send_unicast(
 					entry.dest_addr,
 					helpers::Span<const std::uint8_t>(entry.frame.data(), entry.frame_len),
-					entry.prio);
+					entry.prio));
 			}
 		}
 	}
@@ -431,6 +457,7 @@ namespace licom {
 
 		std::uint8_t raw_tx_id = 0u;
 		if (!state_.requests.allocate_tx_id(dest_id, raw_tx_id)) {
+			LICOM_DIAG_INC(resource_drops);
 			return Status::NoResources;
 		}
 
@@ -497,6 +524,9 @@ namespace licom {
 		                                clock_.now_ms() + eff_timeout, on_response, on_failure,
 		                                opts.user_ctx);
 		if (status != Status::Ok) {
+			if (status == Status::NoResources) {
+				LICOM_DIAG_INC(resource_drops);
+			}
 			return status;
 		}
 
@@ -574,7 +604,7 @@ namespace licom {
 		s = check_tx(s, datagram.size(), dest_id);
 		if (s != Status::Ok)
 			return s;
-		return transport_.send_unicast(dest_addr, datagram, opts.prio);
+		return LICOM_DIAG_TX(transport_.send_unicast(dest_addr, datagram, opts.prio));
 	}
 
 	Status Node::publish(types::TopicId topic, helpers::Span<const std::uint8_t> payload,
@@ -623,7 +653,7 @@ namespace licom {
 #endif
 			s = check_tx(s, datagram.size(), dest_id);
 			if (s == Status::Ok) {
-				s = transport_.send_unicast(addr, datagram, opts.prio);
+				s = LICOM_DIAG_TX(transport_.send_unicast(addr, datagram, opts.prio));
 			}
 			return s;
 		};
@@ -696,7 +726,7 @@ namespace licom {
 		status = check_tx(status, datagram.size(), types::NodeId::broadcast());
 		if (status != Status::Ok)
 			return status;
-		return transport_.send_topic(topic, datagram, opts.prio);
+		return LICOM_DIAG_TX(transport_.send_topic(topic, datagram, opts.prio));
 	}
 
 	Status Node::publish_multiple(helpers::Span<const types::PublishItem> items,
@@ -808,7 +838,7 @@ namespace licom {
 #else
 			datagram = builder.written();
 #endif
-			status = transport_.send_broadcast(datagram, opts.prio);
+			status = LICOM_DIAG_TX(transport_.send_broadcast(datagram, opts.prio));
 			if (status != Status::Ok) {
 				last_status = status;
 			}
@@ -960,7 +990,7 @@ namespace licom {
 		datagram = builder.written();
 #endif
 
-		return transport_.send_broadcast(datagram, opts.prio);
+		return LICOM_DIAG_TX(transport_.send_broadcast(datagram, opts.prio));
 	}
 
 	Status Node::subscribe_multiple(helpers::Span<const types::TopicId> topics,
@@ -1077,7 +1107,7 @@ namespace licom {
 			datagram = builder.written();
 #endif
 
-			const Status tx_status = transport_.send_broadcast(datagram, opts.prio);
+			const Status tx_status = LICOM_DIAG_TX(transport_.send_broadcast(datagram, opts.prio));
 			if (tx_status != Status::Ok) {
 				if (!sent_any_frame) {
 					rollback();
@@ -1126,7 +1156,7 @@ namespace licom {
 		datagram = builder.written();
 #endif
 
-		const Status tx_status = transport_.send_broadcast(datagram, opts.prio);
+		const Status tx_status = LICOM_DIAG_TX(transport_.send_broadcast(datagram, opts.prio));
 		(void) transport_.leave_topic(topic);
 		(void) state_.subscriptions.remove(topic);
 		clear_local_watch(topic);
@@ -1211,7 +1241,7 @@ namespace licom {
 			datagram = builder.written();
 #endif
 
-			const Status tx_status = transport_.send_broadcast(datagram, opts.prio);
+			const Status tx_status = LICOM_DIAG_TX(transport_.send_broadcast(datagram, opts.prio));
 			if (tx_status != Status::Ok) {
 				last_tx_status = tx_status;
 				break;
@@ -1269,7 +1299,7 @@ namespace licom {
 		datagram = builder.written();
 #endif
 
-		return transport_.send_broadcast(datagram, opts.prio);
+		return LICOM_DIAG_TX(transport_.send_broadcast(datagram, opts.prio));
 	}
 
 	Status Node::solicit(types::NodeId target_id, const ControlOptions& opts) {
@@ -1308,7 +1338,7 @@ namespace licom {
 		datagram = builder.written();
 #endif
 
-		return transport_.send_broadcast(datagram, opts.prio);
+		return LICOM_DIAG_TX(transport_.send_broadcast(datagram, opts.prio));
 	}
 
 	Status Node::send_reliable_unicast(types::NodeId dest_id, const state::LinkAddress& dest_addr,
@@ -1325,9 +1355,12 @@ namespace licom {
 		const Status insert_status =
 			state_.inflight.insert(dest_id, dest_addr, seq, prio, datagram, clock_.now_ms());
 		if (insert_status != Status::Ok) {
+			if (insert_status == Status::NoResources || insert_status == Status::BufferFull) {
+				LICOM_DIAG_INC(resource_drops);
+			}
 			return insert_status;
 		}
-		const Status tx_status = transport_.send_unicast(dest_addr, datagram, prio);
+		const Status tx_status = LICOM_DIAG_TX(transport_.send_unicast(dest_addr, datagram, prio));
 		if (tx_status != Status::Ok) {
 			(void) state_.inflight.remove(dest_id, seq);
 			return tx_status;
@@ -1344,6 +1377,7 @@ namespace licom {
 		// 1. Envelope parse.
 		wire::MessageView view{};
 		if (wire::MessageView::parse_with_suite_tag(datagram, view) != Status::Ok) {
+			LICOM_DIAG_INC(rx_dropped_invalid);
 			return;
 		}
 
@@ -1378,10 +1412,13 @@ namespace licom {
 			return;
 		}
 
+		LICOM_DIAG_INC(rx_messages);
+
 		// 3. Security policy + replay check + tag verify before touching peer/dup state.
 #if LICOM_ENABLE_SECURITY
 		CryptoReplaySlot* replay_slot = nullptr;
 		if (verify_rx_security(datagram, view, replay_slot) != Status::Ok) {
+			LICOM_DIAG_INC(rx_dropped_invalid);
 			if (!view.header.destination.is_broadcast() && !view.header.sender.is_broadcast()) {
 				send_nack(view.header.sender, src, view.header.sequence,
 				          types::NackReason::security(), view.header.priority);
@@ -1391,6 +1428,7 @@ namespace licom {
 		(void) replay_slot;
 #else
 		if (view.has_security) {
+			LICOM_DIAG_INC(rx_dropped_invalid);
 			if (!view.header.destination.is_broadcast() && !view.header.sender.is_broadcast()) {
 				send_nack(view.header.sender, src, view.header.sequence,
 				          types::NackReason::unsupported(), view.header.priority);
@@ -1434,6 +1472,7 @@ namespace licom {
 
 			const auto win_res = peer->dup_window.check(view.header.sequence);
 			if (win_res == state::WindowResult::Duplicate) {
+				LICOM_DIAG_INC(duplicates_suppressed);
 				if (view.header.ack_requested && !view.header.destination.is_broadcast() &&
 				    !view.header.sender.is_broadcast()) {
 #if LICOM_ENABLE_TIMING
@@ -1448,6 +1487,7 @@ namespace licom {
 				return;
 			}
 			if (win_res == state::WindowResult::TooOld) {
+				LICOM_DIAG_INC(duplicates_suppressed);
 				return;
 			}
 		}
@@ -1472,6 +1512,7 @@ namespace licom {
 			while (!it.done()) {
 				const Status sec_status = it.next(section);
 				if (sec_status != Status::Ok) {
+					LICOM_DIAG_INC(rx_dropped_invalid);
 					types::NackReason reason = types::to_nack_reason(sec_status);
 					if (reason == types::NackReason::unspecified()) {
 						reason = types::NackReason::malformed();
@@ -1595,6 +1636,7 @@ namespace licom {
 			filling_->meta.seq = view.header.sequence;
 			filling_->meta.epoch = view.header.epoch;
 			if (!rx_queue_.commit(*filling_, view.header.priority.local_index(), reliable)) {
+				LICOM_DIAG_INC(resource_drops);
 				// Not marked as seen, so that a retransmission can still be accepted.
 				if (reliable) {
 					send_nack(view.header.sender, src, view.header.sequence,
@@ -1774,6 +1816,7 @@ namespace licom {
 			(void) state_.inflight.remove(header.sender, ack.seq);
 			return;
 		}
+		LICOM_DIAG_INC(nacks_received);
 		if (state_.inflight.find(header.sender, ack.seq) == nullptr ||
 		    state::is_transient_nack(ack.reason)) {
 			return;
@@ -1827,22 +1870,6 @@ namespace licom {
 			(void) subscribe_multiple(helpers::Span<const types::TopicId>(topics.data(), count),
 			                          ControlOptions{ prio });
 		}
-		/** Non-batched version
-		if (transport_.supports_multicast()) {
-		    return;
-		}
-		state_.subscriptions.for_each([&](types::TopicId topic) {
-		    wire::MessageBuilder builder(
-		        helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()));
-		    const wire::CommonHeader hdr = make_header(types::NodeId::broadcast(), prio);
-		    wire::SubscribeSection sub{};
-		    sub.unsubscribe = false;
-		    sub.topic_id = topic;
-		    if (builder.write_header(hdr) == Status::Ok &&
-		        builder.write_section(sub) == Status::Ok) {
-		        (void) transport_.send_broadcast(builder.written(), prio);
-		    }
-		}); */
 	}
 
 	void Node::handle_advertisement(const wire::CommonHeader& header, const state::LinkAddress& src,
@@ -2010,7 +2037,20 @@ namespace licom {
 #endif
 #if LICOM_ENABLE_DIAG
 			case 3u: // DIAG
-				dispatch_endpoints(header, src, req, diag_endpoints_, modifiers);
+				if (req.endpoint_id.raw() <= services::kDiagResetEndpointId) {
+					const auto builtins = make_builtin_diag_table(this);
+					dispatch_endpoints(
+						header, src, req,
+						helpers::Span<const state::EndpointEntry>(builtins.data(), builtins.size()),
+						modifiers);
+					if (pending_diag_reset_) {
+						pending_diag_reset_ = false;
+						cfg_.diag.reset_cb(cfg_.diag.user_ctx);
+					}
+				}
+				else {
+					dispatch_endpoints(header, src, req, diag_endpoints_, modifiers);
+				}
 				break;
 #endif
 #if LICOM_ENABLE_LEASE
@@ -2116,16 +2156,129 @@ namespace licom {
 		(void) state_.inflight.remove(header.sender, entry->seq);
 		(void) state_.requests.remove(header.sender, resp.tx_id.raw());
 		if (cb != nullptr) {
-			ResponseRxContext ctx{
-				header.sender,
-				resp.srv,
-				resp.tx_id,
-				modifiers,
-				user_ctx
-			};
+			ResponseRxContext ctx{ header.sender, resp.srv, resp.tx_id, modifiers, user_ctx };
 			cb(resp.status, resp.payload, ctx);
 		}
 	}
+
+#if LICOM_ENABLE_DIAG
+	template <std::uint16_t EndpointId>
+	types::ResponseStatus Node::diag_trampoline(helpers::Span<const std::uint8_t> payload,
+	                                            helpers::Span<std::uint8_t> out_buf,
+	                                            std::size_t& out_len, const RequestRxContext& ctx) {
+		return static_cast<Node*>(ctx.user_ctx)
+		    ->handle_diag_endpoint(types::EndpointId(EndpointId), payload, out_buf, out_len, ctx);
+	}
+
+	[[nodiscard]] std::array<state::EndpointEntry, 5u> Node::make_builtin_diag_table(Node* self) {
+		return { {
+			{ types::EndpointId(services::kDiagEchoEndpointId),
+			  &diag_trampoline<services::kDiagEchoEndpointId>, self, false },
+			{ types::EndpointId(services::kDiagStatusEndpointId),
+			  &diag_trampoline<services::kDiagStatusEndpointId>, self, false },
+			{ types::EndpointId(services::kDiagCountersEndpointId),
+			  &diag_trampoline<services::kDiagCountersEndpointId>, self, false },
+			{ types::EndpointId(services::kDiagVersionEndpointId),
+			  &diag_trampoline<services::kDiagVersionEndpointId>, self, false },
+			{ types::EndpointId(services::kDiagResetEndpointId),
+			  &diag_trampoline<services::kDiagResetEndpointId>, self, false },
+		} };
+	}
+
+	types::ResponseStatus Node::handle_diag_endpoint(types::EndpointId endpoint_id,
+	                                                 helpers::Span<const std::uint8_t> req_payload,
+	                                                 helpers::Span<std::uint8_t> resp_buf,
+	                                                 std::size_t& resp_len,
+	                                                 const RequestRxContext& /*ctx*/) {
+		wire::Writer wr(resp_buf.data(), resp_buf.size());
+		simpleargs::ArgsWriter w(wr);
+		resp_len = 0u;
+
+		switch (endpoint_id.raw()) {
+			case services::kDiagEchoEndpointId: { // 0x0000
+				if (req_payload.size() > resp_buf.size()) {
+					return types::ResponseStatus::error();
+				}
+				if (!req_payload.empty()) {
+					std::memcpy(resp_buf.data(), req_payload.data(), req_payload.size());
+				}
+				resp_len = req_payload.size();
+				return types::ResponseStatus::ok();
+			}
+
+			case services::kDiagStatusEndpointId: { // 0x0001
+				const std::uint32_t uptime_ms = clock_.now_ms() - boot_ms_;
+				services::HealthState health = services::HealthState::ok();
+				if (cfg_.diag.health_cb != nullptr) {
+					health = cfg_.diag.health_cb(cfg_.diag.user_ctx);
+				}
+				else if (identity_state_ == IdentityState::Halted) {
+					health = services::HealthState::fault();
+				}
+				else if (identity_state_ != IdentityState::Active) {
+					health = services::HealthState::boot();
+				}
+				const auto peers = static_cast<std::uint16_t>(state_.peers.size());
+				w.put(uptime_ms);
+				w.put(health.raw());
+				w.put(peers);
+				if (!w.ok()) {
+					return types::ResponseStatus::error();
+				}
+				resp_len = wr.size();
+				return types::ResponseStatus::ok();
+			}
+
+			case services::kDiagCountersEndpointId: { // 0x0002
+				const auto& c = diag_counters_;
+				w.put(c.tx_messages);
+				w.put(c.rx_messages);
+				w.put(c.tx_failed);
+				w.put(c.retransmissions);
+				w.put(c.duplicates_suppressed);
+				w.put(c.rx_dropped_invalid);
+				w.put(c.request_timeouts);
+				w.put(c.nacks_sent);
+				w.put(c.nacks_received);
+				w.put(c.resource_drops);
+				if (!w.ok()) {
+					return types::ResponseStatus::error();
+				}
+				resp_len = wr.size();
+				return types::ResponseStatus::ok();
+			}
+
+			case services::kDiagVersionEndpointId: { // 0x0003
+				w.put(kProtocolVersionMajor);
+				w.put(kProtocolVersionMinor);
+				w.put(cfg_.diag.firmware_version);
+				w.put(cfg_.diag.build_hash);
+				if (!w.ok()) {
+					return types::ResponseStatus::error();
+				}
+				resp_len = wr.size();
+				return types::ResponseStatus::ok();
+			}
+
+			case services::kDiagResetEndpointId: { // 0x0004
+				std::uint32_t magic = 0u;
+				simpleargs::ArgsReader r(req_payload);
+				if (simpleargs::ArgsReader::validate(req_payload) != Status::Ok ||
+				    r.read(magic) != Status::Ok || !r.at_end()) {
+					return types::ResponseStatus::error();
+				}
+				if (magic != services::kDiagResetMagic || cfg_.diag.reset_cb == nullptr) {
+					return types::ResponseStatus::error();
+				}
+				pending_diag_reset_ = true;
+				return types::ResponseStatus::ok();
+			}
+
+			default:
+				return types::ResponseStatus::error();
+		}
+	}
+#endif
 
 	void Node::enter_active_state(std::uint32_t now_ms) {
 		identity_state_ = IdentityState::Active;
@@ -2179,7 +2332,7 @@ namespace licom {
 		}
 		datagram = builder.written();
 #endif
-		(void) transport_.send_broadcast(datagram, types::Priority::default_value());
+		(void) LICOM_DIAG_TX(transport_.send_broadcast(datagram, types::Priority::default_value()));
 	}
 
 	void Node::fail_request_by_seq(types::NodeId dest, types::SequenceNumber seq,
@@ -2255,10 +2408,10 @@ namespace licom {
 		datagram = builder.written();
 #endif
 		if (dest_addr != nullptr && !dest_id.is_broadcast()) {
-			(void) transport_.send_unicast(*dest_addr, datagram, prio);
+			(void) LICOM_DIAG_TX(transport_.send_unicast(*dest_addr, datagram, prio));
 		}
 		else {
-			(void) transport_.send_broadcast(datagram, prio);
+			(void) LICOM_DIAG_TX(transport_.send_broadcast(datagram, prio));
 		}
 	}
 
@@ -2290,10 +2443,10 @@ namespace licom {
 		datagram = builder.written();
 #endif
 		if (dest_addr != nullptr && !dest_id.is_broadcast()) {
-			(void) transport_.send_unicast(*dest_addr, datagram, prio);
+			(void) LICOM_DIAG_TX(transport_.send_unicast(*dest_addr, datagram, prio));
 		}
 		else {
-			(void) transport_.send_broadcast(datagram, prio);
+			(void) LICOM_DIAG_TX(transport_.send_broadcast(datagram, prio));
 		}
 	}
 
@@ -2322,12 +2475,13 @@ namespace licom {
 		}
 		datagram = builder.written();
 #endif
-		(void) transport_.send_unicast(dest_addr, datagram, prio);
+		(void) LICOM_DIAG_TX(transport_.send_unicast(dest_addr, datagram, prio));
 	}
 
 	void Node::send_nack(types::NodeId dest_id, const state::LinkAddress& dest_addr,
 	                     types::SequenceNumber ack_seq, types::NackReason reason,
 	                     types::Priority prio) {
+		LICOM_DIAG_INC(nacks_sent);
 		wire::MessageBuilder builder(helpers::Span<std::uint8_t>(tx_buf_.data(), tx_buf_.size()));
 		const wire::CommonHeader hdr = make_header(dest_id, prio, false);
 		wire::AckSection nack{};
@@ -2351,7 +2505,7 @@ namespace licom {
 		}
 		datagram = builder.written();
 #endif
-		(void) transport_.send_unicast(dest_addr, datagram, prio);
+		(void) LICOM_DIAG_TX(transport_.send_unicast(dest_addr, datagram, prio));
 	}
 
 	wire::CommonHeader Node::make_header(types::NodeId dest, types::Priority prio,
@@ -3016,4 +3170,8 @@ namespace licom {
 		                     aad, payload_mut, tag_mut);
 	}
 #endif // LICOM_ENABLE_SECURITY
+
+#undef LICOM_DIAG_INC
+#undef LICOM_DIAG_TX
+
 } // namespace licom

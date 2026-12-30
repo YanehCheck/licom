@@ -1080,3 +1080,81 @@ TEST_F(NodeReqResp, RequestOptionsSendsPrioAndAuxData) {
 	expect_response(ResponseStatus::ok());
 	expect_idle();
 }
+
+namespace {
+	struct FancyCapture {
+		bool got_ok = false;
+		bool got_err = false;
+		bool got_fail = false;
+		ResponseStatus status{};
+		NackReason reason{};
+		std::vector<std::uint8_t> payload;
+
+		void reset() {
+			*this = FancyCapture{};
+		}
+	};
+
+	FancyCapture g_fancy;
+
+	void on_fancy_ok(Bytes payload, const ResponseRxContext&) {
+		g_fancy.got_ok = true;
+		g_fancy.payload.assign(payload.begin(), payload.end());
+	}
+
+	void on_fancy_err(ResponseStatus status, Bytes payload, const ResponseRxContext&) {
+		g_fancy.got_err = true;
+		g_fancy.status = status;
+		g_fancy.payload.assign(payload.begin(), payload.end());
+	}
+
+	void on_fancy_fail(NackReason reason, const RequestFailureRxContext&) {
+		g_fancy.got_fail = true;
+		g_fancy.reason = reason;
+	}
+} // namespace
+
+TEST_F(NodeReqResp, FancyRequestRoutesOkErrAndFailure) {
+	ASSERT_NO_FATAL_FAILURE(connect());
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, echo_handler),
+	                               LICOM_DEFINE_MESSAGE_ENDPOINT(2u, error_handler));
+
+	const std::array<std::uint8_t, 3u> data{ 0xAAu, 0xBBu, 0xCCu };
+
+	// 1. OK response
+	g_fancy.reset();
+	ASSERT_EQ((client.request<on_fancy_ok, on_fancy_err, on_fancy_fail>(server_id, EndpointId(1u),
+	                                                                    as_bytes(data))),
+	          Status::Ok);
+	poll_both();
+	EXPECT_TRUE(g_fancy.got_ok);
+	EXPECT_FALSE(g_fancy.got_err);
+	EXPECT_FALSE(g_fancy.got_fail);
+	ASSERT_EQ(g_fancy.payload.size(), data.size());
+	EXPECT_TRUE(std::equal(g_fancy.payload.begin(), g_fancy.payload.end(), data.begin()));
+	expect_idle();
+
+	// 2. App-level error response
+	g_fancy.reset();
+	ASSERT_EQ((client.request<on_fancy_ok, on_fancy_err, on_fancy_fail>(server_id, EndpointId(2u),
+	                                                                    as_bytes(data))),
+	          Status::Ok);
+	poll_both();
+	EXPECT_FALSE(g_fancy.got_ok);
+	EXPECT_TRUE(g_fancy.got_err);
+	EXPECT_FALSE(g_fancy.got_fail);
+	EXPECT_EQ(g_fancy.status, ResponseStatus::error());
+	expect_idle();
+
+	// 3. Transport failure (unknown endpoint NACK)
+	g_fancy.reset();
+	ASSERT_EQ((client.request<on_fancy_ok, on_fancy_err, on_fancy_fail>(server_id, EndpointId(99u),
+	                                                                    as_bytes(data))),
+	          Status::Ok);
+	poll_both();
+	EXPECT_FALSE(g_fancy.got_ok);
+	EXPECT_FALSE(g_fancy.got_err);
+	EXPECT_TRUE(g_fancy.got_fail);
+	EXPECT_EQ(g_fancy.reason, NackReason::not_found());
+	expect_idle();
+}

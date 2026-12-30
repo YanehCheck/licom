@@ -32,6 +32,9 @@
 #if LICOM_ENABLE_RPC
 #include "licom/services/rpc_client.hpp"
 #endif
+#if LICOM_ENABLE_DIAG
+#include "licom/services/diag.hpp"
+#endif
 
 namespace licom {
 	/** @brief Peer lifecycle events emitted by Node. */
@@ -132,6 +135,10 @@ namespace licom {
 		 *        carrying DELIVERY_DEADLINE are discarded, as the specification requires.
 		 */
 		bool clock_synchronized = false;
+#endif
+
+#if LICOM_ENABLE_DIAG
+		services::DiagConfig diag{};
 #endif
 
 		/** @brief Default client request timeout in milliseconds. */
@@ -254,7 +261,8 @@ namespace licom {
 #if LICOM_ENABLE_RPC
 		/**
 		 * @brief Binds an endpoint table for the RPC (srv=1) service.
-		 * @note Prefer the LICOM_DEFINE_RPC_ENDPOINTS() or LICOM_DEFINE_RPC_ENDPOINTS_EMPTY() macro instead of calling this directly.
+		 * @note Prefer the LICOM_DEFINE_RPC_ENDPOINTS() or LICOM_DEFINE_RPC_ENDPOINTS_EMPTY() macro
+		 * instead of calling this directly.
 		 */
 		void set_rpc_endpoints(helpers::Span<const state::EndpointEntry> table) {
 			rpc_endpoints_ = table;
@@ -267,7 +275,7 @@ namespace licom {
 		}
 #endif
 #if LICOM_ENABLE_DIAG
-		/** @brief Binds a compile-time endpoint table for the DIAG (srv=3) service. */
+		/** @brief Binds a compile-time endpoint table for the DIAG (srv=3) service. Care should be taken to not reuse IDs of official endpoints. */
 		void set_diag_endpoints(helpers::Span<const state::EndpointEntry> table) {
 			diag_endpoints_ = table;
 		}
@@ -287,7 +295,7 @@ namespace licom {
 
 		// --- Messaging & Pub/Sub ---
 
-	/**
+		/**
 		 * @brief Sends a reliable unicast MESSAGE-service REQUEST and tracks it in the
 		 *        client transaction table with per-request callbacks.
 		 * @param opts Request options (timeout_ms == 0 uses NodeConfig::request_timeout_ms).
@@ -300,6 +308,13 @@ namespace licom {
 		                             state::ResponseCallback on_response,
 		                             state::RequestFailureCallback on_failure = nullptr,
 		                             const RequestOptions& opts = {});
+		template <auto OnOk, auto OnErr = nullptr, auto OnFail = nullptr>
+		[[nodiscard]] Status request(types::NodeId dest_id, types::EndpointId endpoint_id,
+		                             helpers::Span<const std::uint8_t> payload,
+		                             const RequestOptions& opts = {}) {
+			return request(dest_id, endpoint_id, payload, &message_response_thunk<OnOk, OnErr>,
+			               &message_failure_thunk<OnFail>, opts);
+		}
 
 #if LICOM_ENABLE_RPC
 		/**
@@ -356,8 +371,7 @@ namespace licom {
 				services::pick_transport_handler<Second, Third>();
 			return send_request(types::ApplicationService::rpc(), dest_id, endpoint_id,
 			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
-			                    &services::rpc_response_thunk<OnOk, Second, Third>, on_fail,
-			                    opts);
+			                    &services::rpc_response_thunk<OnOk, Second, Third>, on_fail, opts);
 		}
 
 		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
@@ -393,6 +407,325 @@ namespace licom {
 			                                        max_entries);
 		}
 #endif // LICOM_ENABLE_RPC
+
+#if LICOM_ENABLE_PARAM
+		/**
+		 * @brief Reads a remote PARAM endpoint with default Options.
+		 * @tparam OnOk   Happy-path handler: `Fn(Val)` or `Fn(Val, const ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler (`ResponseStatus`, `Span`, optional
+		 *                `const ResponseRxContext&`) or transport failure callback
+		 *                (`RequestFailureCallback`).
+		 * @tparam Third  Optional transport failure callback when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id     Target peer NodeId.
+		 * @param endpoint_id Target PARAM endpoint ID (`0x0000`–`0xFFFE`).
+		 * @return Status::Ok, or any error returned by send_request().
+		 */
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
+		[[nodiscard]] Status param_read_fast(types::NodeId dest_id, types::EndpointId endpoint_id) {
+			return param_read<OnOk, Second, Third>(dest_id, endpoint_id, RequestOptions{});
+		}
+
+		/**
+		 * @brief Reads a remote PARAM endpoint with explicit @p opts.
+		 * @details Sends an empty request payload and dispatches a reliable unicast PARAM request.
+		 *          @p Second and @p Third are disambiguated automatically by signature: app-level
+		 *          errors (`status != ok` or malformed reply) invoke the response-error handler,
+		 *          while NACKs/timeouts invoke the transport failure callback.
+		 * @tparam OnOk   Happy-path handler: `Fn(Val)` or `Fn(Val, const ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler or `RequestFailureCallback`.
+		 * @tparam Third  Optional `RequestFailureCallback` when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id     Target peer NodeId.
+		 * @param endpoint_id Target PARAM endpoint ID (`0x0000`–`0xFFFE`).
+		 * @param opts        Request options (priority, timing, security, timeout_ms, user_ctx).
+		 * @return Status::Ok, or any error returned by send_request().
+		 */
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
+		[[nodiscard]] Status param_read(types::NodeId dest_id, types::EndpointId endpoint_id,
+		                                const RequestOptions& opts) {
+			constexpr state::RequestFailureCallback on_fail =
+				services::pick_transport_handler<Second, Third>();
+			return send_request(types::ApplicationService::parameters(), dest_id, endpoint_id,
+			                    helpers::Span<const std::uint8_t>{},
+			                    &services::param_response_thunk<OnOk, Second, Third>, on_fail,
+			                    opts);
+		}
+
+		/**
+		 * @brief Writes a remote PARAM endpoint with default Options.
+		 * @tparam OnOk   Happy-path handler receiving the effective value: `Fn(Val)` or
+		 *                `Fn(Val, const ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler (`ResponseStatus`, `Span`, optional
+		 *                `const ResponseRxContext&`) or transport failure callback
+		 *                (`RequestFailureCallback`).
+		 * @tparam Third  Optional transport failure callback when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id     Target peer NodeId.
+		 * @param endpoint_id Target PARAM endpoint ID (`0x0000`–`0xFFFE`).
+		 * @param value       Value encoded with SimpleArgs.
+		 * @return Status::Ok, an encoding error, or any error returned by send_request().
+		 */
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr, typename Val>
+		[[nodiscard]] Status param_write_fast(types::NodeId dest_id, types::EndpointId endpoint_id,
+		                                      const Val& value) {
+			return param_write<OnOk, Second, Third>(dest_id, endpoint_id, RequestOptions{}, value);
+		}
+
+		/**
+		 * @brief Writes a remote PARAM endpoint with explicit @p opts.
+		 * @details Encodes @p value with SimpleArgs and dispatches a reliable unicast PARAM
+		 *          request. @p Second and @p Third are disambiguated automatically by signature:
+		 *          app-level errors (`BAD_ARGS`, `UNAUTHORIZED`, or malformed reply) invoke the
+		 *          response-error handler, while NACKs/timeouts invoke the transport failure
+		 *          callback.
+		 * @tparam OnOk   Happy-path handler receiving the effective value: `Fn(Val)` or
+		 *                `Fn(Val, const ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler or `RequestFailureCallback`.
+		 * @tparam Third  Optional `RequestFailureCallback` when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id     Target peer NodeId.
+		 * @param endpoint_id Target PARAM endpoint ID (`0x0000`–`0xFFFE`).
+		 * @param opts        Request options (priority, timing, security, timeout_ms, user_ctx).
+		 * @param value       Value encoded with SimpleArgs.
+		 * @return Status::Ok, an encoding error, or any error returned by send_request().
+		 */
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr, typename Val>
+		[[nodiscard]] Status param_write(types::NodeId dest_id, types::EndpointId endpoint_id,
+		                                 const RequestOptions& opts, const Val& value) {
+			std::array<std::uint8_t, LICOM_MAX_MESSAGE> arg_buf{};
+			wire::Writer wire_out(arg_buf.data(), arg_buf.size());
+			simpleargs::ArgsWriter writer(wire_out);
+			services::encode_one(writer, value);
+			if (!writer.ok()) {
+				return Status::NoResources;
+			}
+			constexpr state::RequestFailureCallback on_fail =
+				services::pick_transport_handler<Second, Third>();
+			return send_request(types::ApplicationService::parameters(), dest_id, endpoint_id,
+			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
+			                    &services::param_response_thunk<OnOk, Second, Third>, on_fail,
+			                    opts);
+		}
+
+		/**
+		 * @brief Queries the remote PARAM introspection endpoint (`0xFFFF`) with explicit @p opts.
+		 * @details Requests a paginated list of registered parameter descriptors starting at
+		 *          @p start_index. A @p max_entries of `0` leaves the page size uncapped (limited
+		 *          only by message size).
+		 * @tparam OnOk   Happy-path handler: `Fn(const ParamInspectResult&)` or
+		 *                `Fn(const ParamInspectResult&, const ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler or `RequestFailureCallback`.
+		 * @tparam Third  Optional `RequestFailureCallback` when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id     Target peer NodeId.
+		 * @param opts        Request options (priority, timing, security, timeout_ms, user_ctx).
+		 * @param start_index Zero-based descriptor offset.
+		 * @param max_entries Maximum descriptors to return (`0` = no explicit cap).
+		 * @return Status::Ok, Status::NoResources, or any error returned by send_request().
+		 */
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
+		[[nodiscard]] Status param_inspect(types::NodeId dest_id, const RequestOptions& opts,
+		                                   std::uint16_t start_index = 0u,
+		                                   std::uint16_t max_entries = 0u) {
+			std::array<std::uint8_t, 8u> arg_buf{};
+			wire::Writer wire_out(arg_buf.data(), arg_buf.size());
+			simpleargs::ArgsWriter writer(wire_out);
+
+			if (start_index > 0u || max_entries > 0u) {
+				writer.put(start_index);
+				if (max_entries > 0u) {
+					writer.put(max_entries);
+				}
+			}
+			if (!writer.ok()) {
+				return Status::NoResources;
+			}
+
+			constexpr state::RequestFailureCallback on_fail =
+				services::pick_transport_handler<Second, Third>();
+			return send_request(types::ApplicationService::parameters(), dest_id,
+			                    types::EndpointId(services::kParamIntrospectionEndpointId),
+			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
+			                    &services::param_inspect_thunk<OnOk, Second, Third>, on_fail, opts);
+		}
+
+		/**
+		 * @brief Queries the remote PARAM introspection endpoint (`0xFFFF`) with default Options.
+		 * @tparam OnOk   Happy-path handler: `Fn(const ParamInspectResult&)` or
+		 *                `Fn(const ParamInspectResult&, const ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler or `RequestFailureCallback`.
+		 * @tparam Third  Optional `RequestFailureCallback` when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id     Target peer NodeId.
+		 * @param start_index Zero-based descriptor offset.
+		 * @param max_entries Maximum descriptors to return (`0` = no explicit cap).
+		 * @return Status::Ok, Status::NoResources, or any error returned by send_request().
+		 */
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
+		[[nodiscard]] Status param_inspect_fast(types::NodeId dest_id,
+		                                        std::uint16_t start_index = 0u,
+		                                        std::uint16_t max_entries = 0u) {
+			return param_inspect<OnOk, Second, Third>(dest_id, RequestOptions{}, start_index,
+			                                          max_entries);
+		}
+#endif // LICOM_ENABLE_PARAM
+
+#if LICOM_ENABLE_DIAG
+		/** @brief Returns the node's cumulative diagnostic counters. */
+		[[nodiscard]] const services::DiagCounters& diag_counters() const noexcept {
+			return diag_counters_;
+		}
+
+		/**
+		 * @brief Sends a DIAG ECHO (`0x0000`) request to a remote peer.
+		 * @details Echoes @p payload back verbatim in the response. @p Second and @p Third are
+		 *          disambiguated automatically by signature: app-level errors (`status != ok`)
+		 *          invoke the response-error handler, while NACKs/timeouts invoke the transport
+		 *          failure callback.
+		 * @tparam OnOk   Happy-path handler: `Fn(helpers::Span<const std::uint8_t>)` or
+		 *                `Fn(helpers::Span<const std::uint8_t>, const ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler (`ResponseStatus`, `Span`, optional
+		 *                `const ResponseRxContext&`) or transport failure callback
+		 *                (`RequestFailureCallback`).
+		 * @tparam Third  Optional `RequestFailureCallback` when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id Target peer NodeId.
+		 * @param payload Raw byte payload to echo.
+		 * @param opts    Request options (priority, timing, security, timeout_ms, user_ctx).
+		 * @return Status::Ok, or any error returned by send_request().
+		 */
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
+		[[nodiscard]] Status diag_echo(types::NodeId dest_id,
+		                               helpers::Span<const std::uint8_t> payload,
+		                               const RequestOptions& opts = {}) {
+			constexpr state::RequestFailureCallback on_fail =
+				services::pick_transport_handler<Second, Third>();
+			return send_request(types::ApplicationService::diagnostics(), dest_id,
+			                    types::EndpointId(services::kDiagEchoEndpointId), payload,
+			                    &services::diag_echo_thunk<OnOk, Second, Third>, on_fail, opts);
+		}
+
+		/**
+		 * @brief Queries a remote peer's DIAG STATUS (`0x0001`) endpoint.
+		 * @details Sends an empty request payload and decodes the returned `DiagStatus`
+		 *          (uptime, health state, active peer count). @p Second and @p Third are
+		 *          disambiguated automatically by signature: app-level errors (`status != ok`
+		 *          or malformed reply) invoke the response-error handler, while NACKs/timeouts
+		 *          invoke the transport failure callback.
+		 * @tparam OnOk   Happy-path handler: `Fn(const services::DiagStatus&)` or
+		 *                `Fn(const services::DiagStatus&, const ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler (`ResponseStatus`, `Span`, optional
+		 *                `const ResponseRxContext&`) or transport failure callback
+		 *                (`RequestFailureCallback`).
+		 * @tparam Third  Optional `RequestFailureCallback` when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id Target peer NodeId.
+		 * @param opts    Request options (priority, timing, security, timeout_ms, user_ctx).
+		 * @return Status::Ok, or any error returned by send_request().
+		 */
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
+		[[nodiscard]] Status diag_status(types::NodeId dest_id, const RequestOptions& opts = {}) {
+			constexpr state::RequestFailureCallback on_fail =
+				services::pick_transport_handler<Second, Third>();
+			return send_request(types::ApplicationService::diagnostics(), dest_id,
+			                    types::EndpointId(services::kDiagStatusEndpointId),
+			                    helpers::Span<const std::uint8_t>{},
+			                    &services::diag_status_thunk<OnOk, Second, Third>, on_fail, opts);
+		}
+
+		/**
+		 * @brief Queries a remote peer's DIAG COUNTERS (`0x0002`) endpoint.
+		 * @details Sends an empty request payload and decodes the returned `DiagCounters`
+		 *          (cumulative TX/RX, error, retry, and NACK statistics). @p Second and @p Third
+		 *          are disambiguated automatically by signature: app-level errors
+		 *          (`status != ok` or malformed reply) invoke the response-error handler, while
+		 *          NACKs/timeouts invoke the transport failure callback.
+		 * @tparam OnOk   Happy-path handler: `Fn(const services::DiagCounters&)` or
+		 *                `Fn(const services::DiagCounters&, const ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler (`ResponseStatus`, `Span`, optional
+		 *                `const ResponseRxContext&`) or transport failure callback
+		 *                (`RequestFailureCallback`).
+		 * @tparam Third  Optional `RequestFailureCallback` when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id Target peer NodeId.
+		 * @param opts    Request options (priority, timing, security, timeout_ms, user_ctx).
+		 * @return Status::Ok, or any error returned by send_request().
+		 */
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
+		[[nodiscard]] Status diag_counters(types::NodeId dest_id, const RequestOptions& opts = {}) {
+			constexpr state::RequestFailureCallback on_fail =
+				services::pick_transport_handler<Second, Third>();
+			return send_request(types::ApplicationService::diagnostics(), dest_id,
+			                    types::EndpointId(services::kDiagCountersEndpointId),
+			                    helpers::Span<const std::uint8_t>{},
+			                    &services::diag_counters_thunk<OnOk, Second, Third>, on_fail, opts);
+		}
+
+		/**
+		 * @brief Queries a remote peer's DIAG VERSION (`0x0003`) endpoint.
+		 * @details Sends an empty request payload and decodes the returned `DiagVersion`
+		 *          (protocol major/minor, firmware version, build hash). @p Second and @p Third
+		 *          are disambiguated automatically by signature: app-level errors
+		 *          (`status != ok` or malformed reply) invoke the response-error handler, while
+		 *          NACKs/timeouts invoke the transport failure callback.
+		 * @tparam OnOk   Happy-path handler: `Fn(const services::DiagVersion&)` or
+		 *                `Fn(const services::DiagVersion&, const ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler (`ResponseStatus`, `Span`, optional
+		 *                `const ResponseRxContext&`) or transport failure callback
+		 *                (`RequestFailureCallback`).
+		 * @tparam Third  Optional `RequestFailureCallback` when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id Target peer NodeId.
+		 * @param opts    Request options (priority, timing, security, timeout_ms, user_ctx).
+		 * @return Status::Ok, or any error returned by send_request().
+		 */
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
+		[[nodiscard]] Status diag_version(types::NodeId dest_id, const RequestOptions& opts = {}) {
+			constexpr state::RequestFailureCallback on_fail =
+				services::pick_transport_handler<Second, Third>();
+			return send_request(types::ApplicationService::diagnostics(), dest_id,
+			                    types::EndpointId(services::kDiagVersionEndpointId),
+			                    helpers::Span<const std::uint8_t>{},
+			                    &services::diag_version_thunk<OnOk, Second, Third>, on_fail, opts);
+		}
+
+		/**
+		 * @brief Sends a DIAG RESET (`0x0004`) request to a remote peer.
+		 * @details Encodes `kDiagResetMagic` (`0x52455354`, ASCII `"REST"`) with SimpleArgs.
+		 *          If the peer accepts the token and has a reset callback configured, it sends
+		 *          `RESPONSE(OK)` before invoking the reset callback. @p Second and @p Third are
+		 *          disambiguated automatically by signature: app-level errors (`status != ok`)
+		 *          invoke the response-error handler, while NACKs/timeouts invoke the transport
+		 *          failure callback.
+		 * @tparam OnOk   Happy-path handler: `Fn()` or `Fn(const ResponseRxContext&)`.
+		 * @tparam Second Optional app-level error handler (`ResponseStatus`, `Span`, optional
+		 *                `const ResponseRxContext&`) or transport failure callback
+		 *                (`RequestFailureCallback`).
+		 * @tparam Third  Optional `RequestFailureCallback` when @p Second is an app-level error
+		 *                handler.
+		 * @param dest_id Target peer NodeId.
+		 * @param opts    Request options (priority, timing, security, timeout_ms, user_ctx).
+		 * @return Status::Ok, Status::NoResources, or any error returned by send_request().
+		 */
+		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
+		[[nodiscard]] Status diag_reset(types::NodeId dest_id, const RequestOptions& opts = {}) {
+			std::array<std::uint8_t, simpleargs::encoded_size(simpleargs::Type::u32())>
+				arg_buf{};
+			wire::Writer wire_out(arg_buf.data(), arg_buf.size());
+			simpleargs::ArgsWriter writer(wire_out);
+			writer.put(services::kDiagResetMagic);
+			if (!writer.ok()) {
+				return Status::NoResources;
+			}
+			constexpr state::RequestFailureCallback on_fail =
+				services::pick_transport_handler<Second, Third>();
+			return send_request(types::ApplicationService::diagnostics(), dest_id,
+			                    types::EndpointId(services::kDiagResetEndpointId),
+			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
+			                    &services::diag_reset_thunk<OnOk, Second, Third>, on_fail, opts);
+		}
+#endif // LICOM_ENABLE_DIAG
 
 		/**
 		 * @brief Sends a single-topic PUBLISH datagram.
@@ -644,7 +977,25 @@ namespace licom {
 		/** @brief Emits an EAUXDATA extension section when @p aux_data is non-empty. */
 		[[nodiscard]] Status write_aux_data(wire::MessageBuilder& builder,
 		                                    helpers::Span<const std::uint8_t> aux_data) const;
+		template <auto OnOk, auto OnErr>
+		static void message_response_thunk(types::ResponseStatus status,
+		                                   helpers::Span<const std::uint8_t> payload,
+		                                   const ResponseRxContext& ctx) {
+			if (status == types::ResponseStatus::ok()) {
+				OnOk(payload, ctx);
+			}
+			else if constexpr (!std::is_same_v<decltype(OnErr), std::nullptr_t>) {
+				OnErr(status, payload, ctx);
+			}
+		}
 
+		template <auto OnFail>
+		static void message_failure_thunk(types::NackReason reason,
+		                                  const RequestFailureRxContext& ctx) {
+			if constexpr (!std::is_same_v<decltype(OnFail), std::nullptr_t>) {
+				OnFail(reason, ctx);
+			}
+		}
 #if LICOM_ENABLE_SECURITY
 		struct TxSecurityContext {
 			bool active = false;
@@ -745,6 +1096,28 @@ namespace licom {
 		std::uint32_t delivery_us_ = 0u; // Time its dispatch started.
 		DeadlineMissCallback on_deadline_miss_ = nullptr;
 		void* on_deadline_miss_ctx_ = nullptr;
+#endif
+
+#if LICOM_ENABLE_DIAG
+		template <std::uint16_t EndpointId>
+		static types::ResponseStatus diag_trampoline(helpers::Span<const std::uint8_t> payload,
+		                                             helpers::Span<std::uint8_t> out_buf,
+		                                             std::size_t& out_len,
+		                                             const RequestRxContext& ctx);
+		[[nodiscard]] static std::array<state::EndpointEntry, 5u>
+		make_builtin_diag_table(Node* self);
+		types::ResponseStatus handle_diag_endpoint(types::EndpointId endpoint_id,
+		                                           helpers::Span<const std::uint8_t> req_payload,
+		                                           helpers::Span<std::uint8_t> resp_buf,
+		                                           std::size_t& resp_len,
+		                                           const RequestRxContext& ctx);
+#endif
+
+
+#if LICOM_ENABLE_DIAG
+		std::uint32_t boot_ms_ = 0u;
+		services::DiagCounters diag_counters_{};
+		bool pending_diag_reset_ = false;
 #endif
 
 		/** @brief Table entry for @p topic, or nullptr. */

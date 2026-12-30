@@ -85,14 +85,14 @@ namespace licom {
 	struct PublishRxContext {
 		types::TopicId topic{};
 		types::NodeId sender{};
-		const state::SectionModifiers& modifiers;
+		const state::SectionModifiers& modifiers = {};
 		void* user_ctx = nullptr;
 	};
 
 	/** @brief Metadata and reply options passed to incoming REQUEST handlers. */
 	struct RequestRxContext {
 		types::NodeId sender{};
-		const state::SectionModifiers& modifiers;
+		const state::SectionModifiers& modifiers = {};
 		ResponseOptions& reply_opts; // Mutable so the handler can set prio/aux_data/timing/key_id
 		void* user_ctx = nullptr;
 	};
@@ -101,7 +101,7 @@ namespace licom {
 	struct ControlRxContext {
 		wire::SectionType target_section{};
 		types::NodeId sender{};
-		const state::SectionModifiers& modifiers;
+		const state::SectionModifiers& modifiers = {};
 		void* user_ctx = nullptr;
 	};
 
@@ -110,7 +110,7 @@ namespace licom {
 		types::NodeId sender{};
 		types::ApplicationService srv{};
 		types::TransactionId tx_id{};
-		const state::SectionModifiers& modifiers;
+		const state::SectionModifiers& modifiers = {};
 		void* user_ctx = nullptr;
 	};
 
