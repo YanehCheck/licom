@@ -13,6 +13,10 @@
 #include "licom/types/base.hpp"
 #include "licom/types/security.hpp"
 
+#if LICOM_ENABLE_KEY_PERMISSIONS
+#include "licom/security/permissions.hpp"
+#endif
+
 namespace licom::security {
 
 	/**
@@ -95,6 +99,14 @@ namespace licom::security {
 		std::array<Entry, kDynamicCapacity> dynamic_keys_{};
 	};
 
+	#if LICOM_ENABLE_KEY_PERMISSIONS
+	namespace detail {
+		constexpr KeyPermissions pick_perms(KeyPermissions fallback = perms::All) {
+			return fallback;
+		}
+	} // namespace detail
+#endif
+
 } // namespace licom::security
 
 /**
@@ -111,39 +123,72 @@ namespace licom::security {
  * @param id_val   Numeric key_id (u8).
  * @param peer_val Target NodeId raw value (u16).
  * @param key_arr  constexpr std::array<std::uint8_t, N> containing the key bytes.
+ * @param ...      Optional KeyPermissions override (used when LICOM_ENABLE_KEY_PERMISSIONS=1).
  */
-#define LICOM_DEFINE_PEER_KEY(id_val, peer_val, key_arr)                                           \
+#if LICOM_ENABLE_KEY_PERMISSIONS
+#define LICOM_DEFINE_PEER_KEY(id_val, peer_val, key_arr, ...)                                      \
+	::licom::security::make_key_entry((id_val), (key_arr), []() constexpr {                        \
+		::licom::interfaces::KeyMetadata m{};                                                      \
+		m.peer_id = ::licom::types::NodeId(peer_val);                                              \
+		m.permissions = ::licom::security::detail::pick_perms(__VA_ARGS__);                        \
+		return m;                                                                                  \
+	}())
+#else
+#define LICOM_DEFINE_PEER_KEY(id_val, peer_val, key_arr, ...)                                      \
 	::licom::security::make_key_entry((id_val), (key_arr), []() constexpr {                        \
 		::licom::interfaces::KeyMetadata m{};                                                      \
 		m.peer_id = ::licom::types::NodeId(peer_val);                                              \
 		return m;                                                                                  \
 	}())
+#endif
 
 /**
  * @brief Declares a HardwareId-scoped KeyEntry (hw_id = @p hwid_val).
  * @param id_val   Numeric key_id (u8).
  * @param hwid_val constexpr licom::types::HardwareId.
  * @param key_arr  constexpr std::array<std::uint8_t, N> containing the key bytes.
+ * @param ...      Optional KeyPermissions override (used when LICOM_ENABLE_KEY_PERMISSIONS=1).
  */
-#define LICOM_DEFINE_HWID_KEY(id_val, hwid_val, key_arr)                                           \
+#if LICOM_ENABLE_KEY_PERMISSIONS
+#define LICOM_DEFINE_HWID_KEY(id_val, hwid_val, key_arr, ...)                                      \
+	::licom::security::make_key_entry((id_val), (key_arr), [&]() constexpr {                       \
+		::licom::interfaces::KeyMetadata m{};                                                      \
+		m.hw_id = (hwid_val);                                                                      \
+		m.permissions = ::licom::security::detail::pick_perms(__VA_ARGS__);                        \
+		return m;                                                                                  \
+	}())
+#else
+#define LICOM_DEFINE_HWID_KEY(id_val, hwid_val, key_arr, ...)                                      \
 	::licom::security::make_key_entry((id_val), (key_arr), [&]() constexpr {                       \
 		::licom::interfaces::KeyMetadata m{};                                                      \
 		m.hw_id = (hwid_val);                                                                      \
 		return m;                                                                                  \
 	}())
+#endif
 
 /**
  * @brief Declares a tag-scoped KeyEntry (tag = @p tag_val).
  * @param id_val   Numeric key_id (u8).
  * @param tag_val  Target application tag (u8, from Capabilities::tag).
  * @param key_arr  constexpr std::array<std::uint8_t, N> containing the key bytes.
+ * @param ...      Optional KeyPermissions override (used when LICOM_ENABLE_KEY_PERMISSIONS=1).
  */
-#define LICOM_DEFINE_TAG_KEY(id_val, tag_val, key_arr)                                             \
+#if LICOM_ENABLE_KEY_PERMISSIONS
+#define LICOM_DEFINE_TAG_KEY(id_val, tag_val, key_arr, ...)                                        \
+	::licom::security::make_key_entry((id_val), (key_arr), []() constexpr {                        \
+		::licom::interfaces::KeyMetadata m{};                                                      \
+		m.tag = static_cast<std::uint8_t>(tag_val);                                                \
+		m.permissions = ::licom::security::detail::pick_perms(__VA_ARGS__);                        \
+		return m;                                                                                  \
+	}())
+#else
+#define LICOM_DEFINE_TAG_KEY(id_val, tag_val, key_arr, ...)                                        \
 	::licom::security::make_key_entry((id_val), (key_arr), []() constexpr {                        \
 		::licom::interfaces::KeyMetadata m{};                                                      \
 		m.tag = static_cast<std::uint8_t>(tag_val);                                                \
 		return m;                                                                                  \
 	}())
+#endif
 
 /**
  * @brief Defines a compile-time KeyEntry table sized to the exact number of entries and binds it

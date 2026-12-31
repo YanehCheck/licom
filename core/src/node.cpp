@@ -60,6 +60,49 @@ namespace licom {
 			return hw;
 		}
 
+#if LICOM_ENABLE_KEY_PERMISSIONS
+		[[nodiscard]] bool is_authorized(bool has_key_perms, security::KeyPermissions key_perms,
+		                                 security::KeyPermissions builtin_perm,
+		                                 std::uint16_t required_app_perms = 0u) noexcept {
+			if (!has_key_perms) {
+				// Unauthenticated frame (only reachable under sreq == OPEN / INTEGRITY).
+				// Reject only if the endpoint explicitly requires app-level permissions.
+				return required_app_perms == 0u;
+			}
+			const auto required =
+				builtin_perm |
+				security::KeyPermissions(static_cast<std::uint32_t>(required_app_perms) << 16u);
+			return key_perms.satisfies(required);
+		}
+
+		[[nodiscard]] security::KeyPermissions
+		builtin_perm_for_request(const wire::RequestSection& req) noexcept {
+			switch (req.srv.raw() & 0x07u) {
+				case 0u: // MESSAGE
+					return security::perms::Message;
+				case 1u: // RPC
+					return (req.endpoint_id.raw() == 0xFFFFu) ? security::perms::RpcIntrospect
+					                                          : security::perms::Rpc;
+				case 2u: // PARAM
+					if (req.endpoint_id.raw() == 0xFFFFu) {
+						return security::perms::ParamIntrospect;
+					}
+					return req.payload.empty() ? security::perms::ParamRead
+					                           : security::perms::ParamWrite;
+				case 3u: // DIAG
+					return (req.endpoint_id.raw() == 0x0004u) ? security::perms::DiagReset
+					                                          : security::perms::Diag;
+				case 4u: // LEASE
+					return req.payload.empty() ? security::perms::LeaseInspect
+					                           : security::perms::LeaseAcquire;
+				case 5u: // OTA
+					return security::perms::Ota;
+				default:
+					return security::perms::None;
+			}
+		}
+#endif // LICOM_ENABLE_KEY_PERMISSIONS
+
 	} // namespace
 
 	Node::Node(interfaces::ITransport& transport, interfaces::IClock& clock,
@@ -291,6 +334,10 @@ namespace licom {
 		if (wire::MessageView::parse_with_suite_tag(
 				helpers::Span<const std::uint8_t>(slot.data.data(), slot.length), view) ==
 		    Status::Ok) {
+#if LICOM_ENABLE_KEY_PERMISSIONS
+			rx_has_key_perms_ = slot.meta.has_key_perms;
+			rx_key_perms_ = slot.meta.key_perms;
+#endif
 			dispatch_message(view, slot.meta.src, slot.meta.rx_time_us, slot.meta.rx_ms);
 		}
 		rx_queue_.release(slot);
@@ -1425,7 +1472,14 @@ namespace licom {
 		// 3. Security policy + replay check + tag verify before touching peer/dup state.
 #if LICOM_ENABLE_SECURITY
 		CryptoReplaySlot* replay_slot = nullptr;
+#if LICOM_ENABLE_KEY_PERMISSIONS
+		bool has_key_perms = false;
+		security::KeyPermissions key_perms = security::perms::None;
+		if (verify_rx_security(datagram, view, replay_slot, has_key_perms, key_perms) !=
+		    Status::Ok) {
+#else
 		if (verify_rx_security(datagram, view, replay_slot) != Status::Ok) {
+#endif
 			LICOM_DIAG_INC(rx_dropped_invalid);
 			if (!view.header.destination.is_broadcast() && !view.header.sender.is_broadcast()) {
 				send_nack(view.header.sender, src, view.header.sequence,
@@ -1643,6 +1697,10 @@ namespace licom {
 			filling_->meta.sender = view.header.sender;
 			filling_->meta.seq = view.header.sequence;
 			filling_->meta.epoch = view.header.epoch;
+#if LICOM_ENABLE_KEY_PERMISSIONS
+			filling_->meta.has_key_perms = has_key_perms;
+			filling_->meta.key_perms = key_perms;
+#endif
 			if (!rx_queue_.commit(*filling_, view.header.priority.local_index(), reliable)) {
 				LICOM_DIAG_INC(resource_drops);
 				// Not marked as seen, so that a retransmission can still be accepted.
@@ -1662,6 +1720,10 @@ namespace licom {
 #endif
 
 		mark_seen(view.header);
+#if LICOM_ENABLE_KEY_PERMISSIONS
+		rx_has_key_perms_ = has_key_perms;
+		rx_key_perms_ = key_perms;
+#endif
 #if LICOM_RX_QUEUE_SLOTS > 0
 		if (filling_ != nullptr) {
 			dispatch_message(view, src, filling_->meta.rx_time_us, filling_->meta.rx_ms);
@@ -1837,13 +1899,23 @@ namespace licom {
 		}
 	}
 
-	void Node::handle_subscribe(const wire::CommonHeader& header, const state::LinkAddress& src,
+void Node::handle_subscribe(const wire::CommonHeader& header, const state::LinkAddress& src,
 	                            const wire::SubscribeSection& sub) {
 #if LICOM_ENABLE_SUBSCRIBER_TRACKING
 		if (header.sender.is_broadcast()) {
 			return;
 		}
 		const bool is_unicast = !header.destination.is_broadcast();
+
+#if LICOM_ENABLE_KEY_PERMISSIONS
+		if (!is_authorized(rx_has_key_perms_, rx_key_perms_, security::perms::Subscribe)) {
+			if (is_unicast) {
+				send_nack(header.sender, src, header.sequence, types::NackReason::unauthorized(),
+				          header.priority);
+			}
+			return;
+		}
+#endif
 
 		if (sub.unsubscribe) {
 			(void) state_.subscribers.remove_subscriber(sub.topic_id, header.sender);
@@ -1863,7 +1935,6 @@ namespace licom {
 		(void) sub;
 #endif
 	}
-
 	void Node::resubscribe_all(types::Priority prio) {
 
 		if (transport_.supports_multicast()) {
@@ -2109,6 +2180,15 @@ namespace licom {
 			          header.priority);
 			return;
 		}
+
+#if LICOM_ENABLE_KEY_PERMISSIONS
+		if (!is_authorized(rx_has_key_perms_, rx_key_perms_, builtin_perm_for_request(req),
+		                   match->required_app_perms)) {
+			send_nack(header.sender, src, header.sequence, types::NackReason::unauthorized(),
+			          header.priority);
+			return;
+		}
+#endif
 
 		if (active_server_requests_ >= config::kMaxServerConcurrency) {
 			send_nack(header.sender, src, header.sequence, types::NackReason::busy(),
@@ -3047,7 +3127,16 @@ namespace licom {
 
 	Status Node::verify_rx_security(helpers::Span<std::uint8_t> datagram,
 	                                const wire::MessageView& view,
-	                                CryptoReplaySlot*& out_replay_slot) {
+	                                CryptoReplaySlot*& out_replay_slot
+#if LICOM_ENABLE_KEY_PERMISSIONS
+	                                ,
+	                                bool& out_has_key_perms, security::KeyPermissions& out_key_perms
+#endif
+	) {
+#if LICOM_ENABLE_KEY_PERMISSIONS
+		out_has_key_perms = false;
+		out_key_perms = security::perms::None;
+#endif
 		out_replay_slot = nullptr;
 
 		// 1. Enforce local minimum security policy (sreq).
@@ -3129,6 +3218,11 @@ namespace licom {
 		if (open_status != Status::Ok) {
 			return Status::Security;
 		}
+
+#if LICOM_ENABLE_KEY_PERMISSIONS
+		out_has_key_perms = true;
+		out_key_perms = meta.permissions;
+#endif
 
 		// 6. Advance replay window only after verification succeeds.
 		if (!view.header.sender.is_broadcast()) {

@@ -1271,7 +1271,12 @@ namespace licom {
 		[[nodiscard]] bool is_rx_suite_supported(types::SecuritySuite suite) const noexcept;
 		[[nodiscard]] Status verify_rx_security(helpers::Span<std::uint8_t> datagram,
 		                                        const wire::MessageView& view,
-		                                        CryptoReplaySlot*& out_replay_slot);
+		                                        CryptoReplaySlot*& out_replay_slot
+#if LICOM_ENABLE_KEY_PERMISSIONS
+											   ,bool& out_has_key_perms,
+												security::KeyPermissions& out_key_perms
+#endif
+		);
 
 		std::array<CryptoReplaySlot, kMaxCryptoReplaySlots> crypto_replay_{};
 
@@ -1494,6 +1499,10 @@ namespace licom {
 		std::size_t active_server_requests_ = 0u;
 		bool piggybacked_ack_sent_ = false;
 
+#if LICOM_ENABLE_KEY_PERMISSIONS
+		bool rx_has_key_perms_ = false;
+		security::KeyPermissions rx_key_perms_ = security::perms::None;
+#endif
 		// Dynamic probing state
 		types::NodeId probe_candidate_{};
 		std::uint8_t probes_sent_ = 0u;

@@ -45,6 +45,7 @@ licom_add_test(sim_tests
   sim/node_param_test.cpp
   sim/node_diag_test.cpp
   sim/node_ota_test.cpp
+  sim/node_permissions_test.cpp
 )
 
 target_include_directories(sim_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

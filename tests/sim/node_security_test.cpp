@@ -349,6 +349,20 @@ namespace {
 			}
 		}
 
+	static void add_key_for_suite(security::StaticKeyStore& store, std::uint8_t key_id,
+		                              std::uint8_t suite_raw,
+		                              const interfaces::KeyMetadata& meta = {}) {
+			if (suite_raw == kSuiteCrc32Checksum || suite_raw == kSuiteNone) {
+				return;
+			}
+			if (is_chacha_suite(suite_raw)) {
+				ASSERT_EQ(store.add_key(key_id, as_bytes(kChaCha256Key), meta), Status::Ok);
+			}
+			else {
+				ASSERT_EQ(store.add_key(key_id, as_bytes(kAes128Key), meta), Status::Ok);
+			}
+		}
+
 		void bind_echo(licom::Node& node, std::array<state::EndpointEntry, 1u>& slot,
 		               EchoState& st) {
 			slot[0] = LICOM_DEFINE_MESSAGE_ENDPOINT(1u, echo_handler, &st);
@@ -2066,8 +2080,8 @@ TEST_F(NodeSecurity, AttackUnknownKeyIdRejected) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -2164,8 +2178,8 @@ TEST_F(NodeSecurity, AttackMidSessionKeyMutationRejected) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	set_static_key_for_suite(keys_a, 1u, kSuiteChaChaAead);
-	set_static_key_for_suite(keys_b, 1u, kSuiteChaChaAead);
+	add_key_for_suite(keys_a, 1u, kSuiteChaChaAead);
+	add_key_for_suite(keys_b, 1u, kSuiteChaChaAead);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 

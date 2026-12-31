@@ -35,6 +35,9 @@ namespace licom::state {
 		RequestHandler handler = nullptr;
 		void* user_ctx = nullptr;
 		bool ack_before_dispatch = false;
+#if LICOM_ENABLE_KEY_PERMISSIONS
+		std::uint16_t required_app_perms = 0u;
+#endif
 	};
 
 } // namespace licom::state

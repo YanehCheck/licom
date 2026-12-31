@@ -19,6 +19,10 @@ namespace licom::state {
 		LinkAddress src{};
 		std::uint32_t rx_time_us = 0u;
 		std::uint32_t rx_ms = 0u;
+#if LICOM_ENABLE_KEY_PERMISSIONS
+		bool has_key_perms = false;
+		security::KeyPermissions key_perms = security::perms::None;
+#endif
 	};
 
 	/**

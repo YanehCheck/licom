@@ -3,10 +3,15 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "licom/config.hpp"
 #include "licom/helpers/span.hpp"
 #include "licom/status.hpp"
 #include "licom/types/base.hpp"
 #include "licom/types/security.hpp"
+
+#if LICOM_ENABLE_KEY_PERMISSIONS
+#include "licom/security/permissions.hpp"
+#endif
 
 namespace licom::interfaces {
 
@@ -43,6 +48,11 @@ namespace licom::interfaces {
 		 * @details 0x00 allows any tag.
 		 */
 		std::uint8_t tag = 0u;
+
+#if LICOM_ENABLE_KEY_PERMISSIONS
+		/** @brief Permission bitmask granted to holders of this key. Defaults to all. */
+		security::KeyPermissions permissions = security::perms::All;
+#endif
 
 		/** @brief True if this key may be used to protect outgoing messages. */
 		bool allow_tx = true;
@@ -94,6 +104,14 @@ namespace licom::interfaces {
 		                                    bool for_tx) const noexcept {
 			return allows(KeyPeerContext{ peer, {}, 0u }, suite, for_tx);
 		}
+
+#if LICOM_ENABLE_KEY_PERMISSIONS
+		/** @brief Returns true if this key holds every permission in @p required. */
+		[[nodiscard]] constexpr bool
+		has_permission(security::KeyPermissions required) const noexcept {
+			return permissions.satisfies(required);
+		}
+#endif
 	};
 
 	/**

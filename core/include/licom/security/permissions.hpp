@@ -19,6 +19,10 @@ namespace licom::security {
 			return KeyPermissions(0xFFFFFFFFu);
 		}
 
+		constexpr std::uint32_t raw() const {
+			return bits;
+		}
+
 		static constexpr KeyPermissions bit(std::uint8_t index) {
 			return KeyPermissions(index < 32u ? (std::uint32_t{ 1 } << index) : 0u);
 		}

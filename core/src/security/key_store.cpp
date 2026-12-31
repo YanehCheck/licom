@@ -80,8 +80,8 @@ namespace licom::security {
 
 	Status StaticKeyStore::find_key(std::uint8_t key_id, helpers::Span<std::uint8_t> key_out,
 	                                std::size_t& out_len, interfaces::KeyMetadata* out_meta) const {
-		for (const auto& entry : static_keys_) {
-			if (entry.key_id != key_id) {
+		for (const auto& entry : dynamic_keys_) {
+			if (!entry.occupied || entry.key_id != key_id) {
 				continue;
 			}
 			const std::size_t len = entry.key_len;
@@ -96,8 +96,8 @@ namespace licom::security {
 			return Status::Ok;
 		}
 
-		for (const auto& entry : dynamic_keys_) {
-			if (!entry.occupied || entry.key_id != key_id) {
+		for (const auto& entry : static_keys_) {
+			if (entry.key_id != key_id) {
 				continue;
 			}
 			const std::size_t len = entry.key_len;
@@ -126,22 +126,6 @@ namespace licom::security {
 		std::uint8_t best_specificity = 0u;
 		std::uint8_t best_key_id = 0u;
 
-		for (const auto& entry : static_keys_) {
-			if (!entry.meta.allows(peer, suite, true)) {
-				continue;
-			}
-			const std::uint8_t spec = entry.meta.specificity();
-			if (!found || spec > best_specificity) {
-				found = true;
-				best_specificity = spec;
-				best_key_id = entry.key_id;
-				if (spec == 3u) {
-					out_key_id = best_key_id;
-					return Status::Ok;
-				}
-			}
-		}
-
 		for (const auto& entry : dynamic_keys_) {
 			if (!entry.occupied || !entry.meta.allows(peer, suite, true)) {
 				continue;
@@ -154,6 +138,22 @@ namespace licom::security {
 				if (spec == 3u) {
 					// hw_id is the highest possible specificity.
 					break;
+				}
+			}
+		}
+
+		for (const auto& entry : static_keys_) {
+			if (!entry.meta.allows(peer, suite, true)) {
+				continue;
+			}
+			const std::uint8_t spec = entry.meta.specificity();
+			if (!found || spec > best_specificity) {
+				found = true;
+				best_specificity = spec;
+				best_key_id = entry.key_id;
+				if (spec == 3u) {
+					out_key_id = best_key_id;
+					return Status::Ok;
 				}
 			}
 		}
