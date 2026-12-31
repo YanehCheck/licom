@@ -186,7 +186,9 @@ TEST_F(NodeIdentity, ProbingYieldsToLowerHwIdAndBacksOff) {
 
 	// Competing probe with lower hw_id forces abandon.
 	send_broadcast_probe(tr_b, cand1, hw_low.view());
-	ASSERT_EQ(a.poll(), Status::Ok);
+	for (int i = 0; i < 8; ++i) {
+		ASSERT_EQ(a.poll(), Status::Ok);
+	}
 	EXPECT_EQ(a.identity_state(), IdentityState::Probing);
 
 	// Probe 2 claimed via ADV -> exceeds max_probe_attempts.
@@ -200,7 +202,9 @@ TEST_F(NodeIdentity, ProbingYieldsToLowerHwIdAndBacksOff) {
 	const NodeId cand2 = s2[0].as_solicitation()->target_id;
 
 	send_broadcast_adv(tr_b, cand2, hw_low.view());
-	ASSERT_EQ(a.poll(), Status::Ok);
+	for (int i = 0; i < 8; ++i) {
+		ASSERT_EQ(a.poll(), Status::Ok);
+	}
 	EXPECT_EQ(a.identity_state(), IdentityState::ProbeBackoff);
 	EXPECT_EQ(fail_cap.count, 1u);
 	EXPECT_EQ(fail_cap.reason, NodeFailure::IdAssignmentFailed);

@@ -21,9 +21,9 @@ namespace {
 		return addr;
 	}
 
-	Capabilities make_caps(NodeType type = NodeType::Node, bool volatile_epoch = false) {
+	Capabilities make_caps(std::uint8_t tag = 0u, bool volatile_epoch = false) {
 		Capabilities caps{};
-		caps.ntype = type;
+		caps.tag = tag;
 		caps.volatile_only = volatile_epoch;
 		return caps;
 	}
@@ -100,16 +100,17 @@ TEST(PeerTable, UpsertFindAndRemove) {
 	const LinkAddress addr = make_addr(7u);
 
 	EXPECT_EQ(table.find(id), nullptr);
-	PeerEntry* entry = table.upsert(id, addr, RestartEpoch(1u), make_caps(), 1000u, 100u);
+	PeerEntry* entry = table.upsert(id, addr, RestartEpoch(1u), make_caps(0x42u), 1000u, 100u);
 	ASSERT_NE(entry, nullptr);
 	EXPECT_EQ(table.size(), 1u);
 	EXPECT_EQ(table.find(id), entry);
 	EXPECT_EQ(entry->addr, addr);
 	EXPECT_EQ(entry->epoch, RestartEpoch(1u));
+	EXPECT_EQ(entry->caps.tag, 0x42u);
 
 	// Update address and refresh TTL.
 	const LinkAddress new_addr = make_addr(77u);
-	ASSERT_NE(table.upsert(id, new_addr, RestartEpoch(1u), make_caps(), 1000u, 500u), nullptr);
+	ASSERT_NE(table.upsert(id, new_addr, RestartEpoch(1u), make_caps(0x42u), 1000u, 500u), nullptr);
 	EXPECT_EQ(table.size(), 1u);
 	EXPECT_EQ(table.find(id)->addr, new_addr);
 
@@ -123,17 +124,17 @@ TEST(PeerTable, ClassifyEpochAndWrap) {
 	PeerEntry entry{};
 	entry.occupied = true;
 	entry.epoch = RestartEpoch(250u);
-	entry.caps = make_caps(NodeType::Node, false);
+	entry.caps = make_caps(0u, false);
 
 	EXPECT_EQ(PeerTable::classify_epoch(entry, RestartEpoch(250u)), EpochAction::SameRun);
 	EXPECT_EQ(PeerTable::classify_epoch(entry, RestartEpoch(251u)), EpochAction::Restarted);
 	EXPECT_EQ(PeerTable::classify_epoch(entry, RestartEpoch(10u)),
-	          EpochAction::Restarted); // +16
+	          EpochAction::Restarted);                                                       // +16
 	EXPECT_EQ(PeerTable::classify_epoch(entry, RestartEpoch(121u)), EpochAction::Restarted); // +127
 	EXPECT_EQ(PeerTable::classify_epoch(entry, RestartEpoch(122u)), EpochAction::StaleDrop); // +128
 	EXPECT_EQ(PeerTable::classify_epoch(entry, RestartEpoch(249u)), EpochAction::StaleDrop); // -1
 
-	entry.caps = make_caps(NodeType::Node, true);
+	entry.caps = make_caps(0u, true);
 	EXPECT_EQ(PeerTable::classify_epoch(entry, RestartEpoch(249u)), EpochAction::Restarted);
 	EXPECT_EQ(PeerTable::classify_epoch(entry, RestartEpoch(250u)), EpochAction::SameRun);
 }
@@ -144,9 +145,9 @@ TEST(PeerTable, ExpireWithClockWrap) {
 
 	ASSERT_NE(table.upsert(NodeId(1u), make_addr(1u), RestartEpoch(0u), make_caps(), 500u, start),
 	          nullptr);
-	ASSERT_NE(table.upsert(NodeId(2u), make_addr(2u), RestartEpoch(0u), make_caps(), 0u, start,
-	          true),
-	          nullptr);
+	ASSERT_NE(
+		table.upsert(NodeId(2u), make_addr(2u), RestartEpoch(0u), make_caps(), 0u, start, true),
+		nullptr);
 
 	EXPECT_EQ(table.expire(start + 499u), 0u);
 	EXPECT_EQ(table.size(), 2u);
@@ -156,32 +157,19 @@ TEST(PeerTable, ExpireWithClockWrap) {
 	ASSERT_NE(table.find(NodeId(2u)), nullptr); // permanent never expires
 }
 
-TEST(PeerTable, EvictsObserverFirstWhenFull) {
+TEST(PeerTable, RejectsWhenFull) {
 	PeerTable table{};
-	// Slot 0 = OBSERVER, rest = NODE
-	ASSERT_NE(table.upsert(NodeId(0x0100u), make_addr(0u), RestartEpoch(0u),
-	                       make_caps(NodeType::Observer), 1000u, 0u),
-	          nullptr);
-	for (std::size_t i = 1; i < PeerTable::kCapacity; ++i) {
-		ASSERT_NE(table.upsert(NodeId(static_cast<std::uint16_t>(i)),
+	for (std::size_t i = 0; i < PeerTable::kCapacity; ++i) {
+		ASSERT_NE(table.upsert(NodeId(static_cast<std::uint16_t>(i + 1u)),
 		                       make_addr(static_cast<std::uint8_t>(i)), RestartEpoch(0u),
-		                       make_caps(NodeType::Node), 1000u, 0u),
+		                       make_caps(), 1000u, 0u),
 		          nullptr);
 	}
 	ASSERT_EQ(table.size(), PeerTable::kCapacity);
 
-	// New NODE should evict the OBSERVER
-	const NodeId newcomer(0x0200u);
-	ASSERT_NE(table.upsert(newcomer, make_addr(99u), RestartEpoch(0u), make_caps(NodeType::Node),
-	                       1000u, 0u),
-	          nullptr);
-	EXPECT_EQ(table.find(NodeId(0x0100u)), nullptr);
-	EXPECT_NE(table.find(newcomer), nullptr);
-
-	// Now no OBSERVER remains; another insert must fail
-	EXPECT_EQ(table.upsert(NodeId(0x0300u), make_addr(100u), RestartEpoch(0u),
-	                       make_caps(NodeType::Node), 1000u, 0u),
-	          nullptr);
+	EXPECT_EQ(
+		table.upsert(NodeId(0x0300u), make_addr(100u), RestartEpoch(0u), make_caps(), 1000u, 0u),
+		nullptr);
 }
 
 TEST(LinkState, SequenceAllocationWraps) {

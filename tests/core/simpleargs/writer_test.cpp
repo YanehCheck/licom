@@ -1,3 +1,6 @@
+#if LICOM_ENABLE_RPC || LICOM_ENABLE_PARAM || LICOM_ENABLE_DIAG || LICOM_ENABLE_LEASE ||           \
+	LICOM_ENABLE_OTA
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -10,6 +13,7 @@
 
 using namespace licom;
 using namespace licom::simpleargs;
+
 using namespace licom::helpers;
 
 namespace {
@@ -164,3 +168,6 @@ TEST(SimpleArgsWriter, EveryTooSmallBufferFailsAndExactSizeSucceeds) {
 		EXPECT_EQ(w.ok(), n == needed) << "buffer=" << n;
 	}
 }
+
+#endif // LICOM_ENABLE_RPC || LICOM_ENABLE_PARAM || LICOM_ENABLE_DIAG || LICOM_ENABLE_LEASE ||
+       // LICOM_ENABLE_OTA

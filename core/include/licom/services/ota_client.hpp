@@ -1,10 +1,11 @@
 #pragma once
 
-#if defined(LICOM_ENABLE_OTA) && LICOM_ENABLE_OTA
+#if LICOM_ENABLE_OTA
 
 #include <cstdint>
 #include <type_traits>
 
+#include "licom/config.hpp"
 #include "licom/helpers/span.hpp"
 #include "licom/rx_tx_context.hpp"
 #include "licom/services/ota.hpp"
@@ -122,5 +123,5 @@ namespace licom::services {
 
 } // namespace licom::services
 
-#endif // defined(LICOM_ENABLE_OTA) && LICOM_ENABLE_OTA
+#endif // LICOM_ENABLE_OTA
 

@@ -40,6 +40,7 @@
 #endif
 
 // ---- Feature switches ----------------------------------------
+
 #ifndef LICOM_ENABLE_SUBSCRIBER_TRACKING
 #define LICOM_ENABLE_SUBSCRIBER_TRACKING 1
 #endif
@@ -48,6 +49,9 @@
 #endif
 #ifndef LICOM_ENABLE_SECURITY
 #define LICOM_ENABLE_SECURITY 1
+#endif
+#ifndef LICOM_ENABLE_KEY_PERMISSIONS
+#define LICOM_ENABLE_KEY_PERMISSIONS LICOM_ENABLE_SECURITY
 #endif
 #ifndef LICOM_ENABLE_RPC
 #define LICOM_ENABLE_RPC 1
@@ -99,11 +103,14 @@
 #ifndef LICOM_MAX_EXTENSIONS_PER_SECTION
 #define LICOM_MAX_EXTENSIONS_PER_SECTION 4
 #endif
-#ifndef LICOM_MAX_SECURITY_KEYS
-#define LICOM_MAX_SECURITY_KEYS 16
+#ifndef LICOM_MAX_STATIC_KEYSTORE_DYNAMIC_SECURITY_KEYS
+#define LICOM_MAX_STATIC_KEYSTORE_DYNAMIC_SECURITY_KEYS 0
 #endif
 #ifndef LICOM_MAX_SECURITY_KEY_LENGTH
 #define LICOM_MAX_SECURITY_KEY_LENGTH 32
+#endif
+#ifndef LICOM_INCLUDE_DEFAULT_STATIC_KEYSTORE
+#define LICOM_INCLUDE_DEFAULT_STATIC_KEYSTORE 1
 #endif
 
 // ---- RX priority queue ----------------------------
@@ -166,7 +173,8 @@ namespace licom::config {
 	inline constexpr std::size_t kMaxServerConcurrency = LICOM_MAX_SERVER_CONCURRENCY;
 	inline constexpr std::size_t kMaxUpdateDeadlines = LICOM_MAX_UPDATE_DEADLINES;
 	inline constexpr std::size_t kMaxExtensionsPerSection = LICOM_MAX_EXTENSIONS_PER_SECTION;
-	inline constexpr std::size_t kMaxSecurityKeys = LICOM_MAX_SECURITY_KEYS;
+	inline constexpr std::size_t kMaxDynamicSecurityKeys =
+		LICOM_MAX_STATIC_KEYSTORE_DYNAMIC_SECURITY_KEYS;
 	inline constexpr std::size_t kMaxSecurityKeyLength = LICOM_MAX_SECURITY_KEY_LENGTH;
 
 	inline constexpr std::size_t kRxQueueSlots = LICOM_RX_QUEUE_SLOTS;
@@ -182,11 +190,13 @@ namespace licom::config {
 	inline constexpr bool kSubscriberTracking = LICOM_ENABLE_SUBSCRIBER_TRACKING != 0;
 	inline constexpr bool kTiming = LICOM_ENABLE_TIMING != 0;
 	inline constexpr bool kSecurity = LICOM_ENABLE_SECURITY != 0;
+	inline constexpr bool kKeyPermissions = kSecurity && (LICOM_ENABLE_KEY_PERMISSIONS != 0);
 	inline constexpr bool kRpc = LICOM_ENABLE_RPC != 0;
 	inline constexpr bool kParam = LICOM_ENABLE_PARAM != 0;
 	inline constexpr bool kDiag = LICOM_ENABLE_DIAG != 0;
 	inline constexpr bool kLease = LICOM_ENABLE_LEASE != 0;
 	inline constexpr bool kOta = LICOM_ENABLE_OTA != 0;
+	inline constexpr bool kIncludeDefaultStaticKeyStore = LICOM_INCLUDE_DEFAULT_STATIC_KEYSTORE;
 	inline constexpr unsigned kPriorityLevels = LICOM_PRIORITY_LEVELS;
 
 	inline constexpr bool kSuiteCrc32 = LICOM_ENABLE_SUITE_CRC32 != 0;
@@ -215,4 +225,6 @@ namespace licom::config {
 	static_assert(kRxQueueSlots == 0 || kRxRealtimeReserved < kRxQueueSlots,
 	              "LICOM_RX_REALTIME_RESERVED must leave an unreserved slot");
 	static_assert(kRxIngestLimit >= 1, "LICOM_RX_INGEST_LIMIT must be at least 1");
+	static_assert(!kKeyPermissions || kSecurity,
+	              "LICOM_ENABLE_KEY_PERMISSIONS requires LICOM_ENABLE_SECURITY");
 } // namespace licom

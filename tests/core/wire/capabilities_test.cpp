@@ -13,53 +13,53 @@ using namespace licom::wire;
 TEST(Capabilities, FromConfigDefaultsAndOverrides) { // Uses the default configuration values from	licom/config.hpp.
 	const Capabilities default_caps = Capabilities::from_config();
 
-	if constexpr (kPriorityLevels == 1) {
+	if constexpr (config::kPriorityLevels == 1) {
 		EXPECT_EQ(default_caps.plvl, 0u);
 	}
-	else if constexpr (kPriorityLevels == 2) {
+	else if constexpr (config::kPriorityLevels == 2) {
 		EXPECT_EQ(default_caps.plvl, 1u);
 	}
-	else if constexpr (kPriorityLevels == 4) {
+	else if constexpr (config::kPriorityLevels == 4) {
 		EXPECT_EQ(default_caps.plvl, 2u);
 	}
-	else if constexpr (kPriorityLevels == 8) {
+	else if constexpr (config::kPriorityLevels == 8) {
 		EXPECT_EQ(default_caps.plvl, 3u);
 	}
 
-	EXPECT_EQ(default_caps.ntype, NodeType::Node);
+	EXPECT_EQ(default_caps.tag, 0u);
 	EXPECT_EQ(default_caps.sreq, SecurityPolicy::None);
 	EXPECT_EQ(default_caps.spref, SecuritySuite{});
-	EXPECT_EQ(default_caps.max_rx, static_cast<std::uint16_t>(kMaxMessage));
+	EXPECT_EQ(default_caps.max_rx, static_cast<std::uint16_t>(config::kMaxMessage));
 
 	Service expected_svc = Service::None;
-	if constexpr (kTiming)
+	if constexpr (config::kTiming)
 		expected_svc |= Service::Time;
-	if constexpr (kRpc)
+	if constexpr (config::kRpc)
 		expected_svc |= Service::Rpc;
-	if constexpr (kParam)
+	if constexpr (config::kParam)
 		expected_svc |= Service::Param;
-	if constexpr (kDiag)
+	if constexpr (config::kDiag)
 		expected_svc |= Service::Diag;
-	if constexpr (kLease)
+	if constexpr (config::kLease)
 		expected_svc |= Service::Lease;
-	if constexpr (kOta)
+	if constexpr (config::kOta)
 		expected_svc |= Service::Ota;
 	EXPECT_EQ(default_caps.services, expected_svc);
 
-	if constexpr (kSecurity) {
-		if constexpr (kSuiteCrc32) {
+	if constexpr (config::kSecurity) {
+		if constexpr (config::kSuiteCrc32) {
 			EXPECT_TRUE(default_caps.supports_suite(SecuritySuite::crc32_integrity()));
 		}
-		if constexpr (kSuiteChaCha20Poly1305AuthOnly) {
+		if constexpr (config::kSuiteChaCha20Poly1305AuthOnly) {
 			EXPECT_TRUE(default_caps.supports_suite(SecuritySuite::chacha20_poly1305_auth_only()));
 		}
-		if constexpr (kSuiteAes128GmacAuthOnly) {
+		if constexpr (config::kSuiteAes128GmacAuthOnly) {
 			EXPECT_TRUE(default_caps.supports_suite(SecuritySuite::aes128_gmac_auth_only()));
 		}
-		if constexpr (kSuiteChaCha20Poly1305Aead) {
+		if constexpr (config::kSuiteChaCha20Poly1305Aead) {
 			EXPECT_TRUE(default_caps.supports_suite(SecuritySuite::chacha20_poly1305_aead()));
 		}
-		if constexpr (kSuiteAes128GcmAead) {
+		if constexpr (config::kSuiteAes128GcmAead) {
 			EXPECT_TRUE(default_caps.supports_suite(SecuritySuite::aes128_gcm_aead()));
 		}
 	}
@@ -68,9 +68,9 @@ TEST(Capabilities, FromConfigDefaultsAndOverrides) { // Uses the default configu
 	}
 
 	const Capabilities custom_caps = Capabilities::from_config(
-		NodeType::Gateway, SecurityPolicy::Confidentiality, SecuritySuite::aes128_gcm_aead());
-	EXPECT_EQ(custom_caps.ntype, NodeType::Gateway);
-	EXPECT_FALSE(custom_caps.volatile_only);
+		1u, SecurityPolicy::Confidentiality, SecuritySuite::aes128_gcm_aead());
+	EXPECT_EQ(custom_caps.tag, 1u);
+	EXPECT_EQ(custom_caps.volatile_only, config::kVolatileStorage);
 	EXPECT_EQ(custom_caps.sreq, SecurityPolicy::Confidentiality);
 	EXPECT_EQ(custom_caps.spref, SecuritySuite::aes128_gcm_aead());
 }
@@ -119,7 +119,7 @@ TEST(Capabilities, ServiceFlagsAndOperators) {
 TEST(Capabilities, MinimalDefaultsRoundTripAndBitPacking) {
 	Capabilities in{};
 	in.plvl = 0u;
-	in.ntype = NodeType::Node;
+	in.tag = 0u;
 	in.sreq = SecurityPolicy::None;
 	in.spref = SecuritySuite{};
 	in.volatile_only = false;
@@ -141,7 +141,7 @@ TEST(Capabilities, MinimalDefaultsRoundTripAndBitPacking) {
 	ASSERT_EQ(Capabilities::decode(reader, out), Status::Ok);
 	EXPECT_EQ(in, out);
 	EXPECT_EQ(out.plvl, 0u);
-	EXPECT_EQ(out.ntype, NodeType::Node);
+	EXPECT_EQ(out.tag, 0u);
 	EXPECT_EQ(out.sreq, SecurityPolicy::None);
 	EXPECT_EQ(out.spref, SecuritySuite{});
 	EXPECT_FALSE(out.volatile_only);
@@ -153,30 +153,30 @@ TEST(Capabilities, MinimalDefaultsRoundTripAndBitPacking) {
 TEST(Capabilities, EncodeDecodeRoundTripAndBitPacking) {
 	Capabilities in{};
 	in.plvl = 2u;
-	in.ntype = NodeType::Observer;
 	in.sreq = SecurityPolicy::Authenticity;
 	in.spref = SecuritySuite::chacha20_poly1305_auth_only();
 	in.volatile_only = true;
 	in.suite_mask = 0x0016u; // suites 1, 2, 4
 	in.max_rx = 1024u;
+	in.tag = 0x42u;
 	in.services = Service::Time | Service::Lease;
 
 	// Verify expected 32-bit words (little-endian on wire):
 	// word0:
-	//   plvl (bits 0..1)   = 2
-	//   ntype (bits 2..5)  = 3 -> << 2  = 0x0C
-	//   sreq (bits 6..7)   = 2 -> << 6  = 0x80
-	//   spref (bits 8..11) = 2 -> << 8  = 0x200
+	//   plvl (bits 0..1)   = 2 -> 0x02
+	//   sreq (bits 2..3)   = 2 -> << 2  = 0x08
+	//   spref (bits 4..7)  = 2 -> << 4  = 0x20
 	//   V (bit 15)         = 1 -> << 15 = 0x8000
 	//   suites (16..31)    = 0x0016 << 16 = 0x00160000
-	//   => word0 = 0x00168A8E
+	//   => word0 = 0x0016802A
 	// word1:
 	//   max_rx (0..15)     = 1024 = 0x0400
+	//   tag (16..23)       = 0x42 << 16 = 0x00420000
 	//   services (24..31)  = (0x01 | 0x10) = 0x11 << 24 = 0x11000000
-	//   => word1 = 0x11000400
-	const std::array<std::uint8_t, Capabilities::kSize> expected_bytes = { 0x8Eu, 0x82u, 0x16u,
+	//   => word1 = 0x11420400
+	const std::array<std::uint8_t, Capabilities::kSize> expected_bytes = { 0x2Au, 0x80u, 0x16u,
 		                                                                   0x00u, 0x00u, 0x04u,
-		                                                                   0x00u, 0x11u };
+		                                                                   0x42u, 0x11u };
 
 	std::array<std::uint8_t, Capabilities::kSize> encoded{};
 	Writer writer(encoded.data(), encoded.size());
@@ -188,12 +188,12 @@ TEST(Capabilities, EncodeDecodeRoundTripAndBitPacking) {
 	ASSERT_EQ(Capabilities::decode(reader, out), Status::Ok);
 	EXPECT_EQ(in, out);
 	EXPECT_EQ(out.plvl, 2u);
-	EXPECT_EQ(out.ntype, NodeType::Observer);
 	EXPECT_EQ(out.sreq, SecurityPolicy::Authenticity);
 	EXPECT_EQ(out.spref, SecuritySuite::chacha20_poly1305_auth_only());
 	EXPECT_TRUE(out.volatile_only);
 	EXPECT_EQ(out.suite_mask, 0x0016u);
 	EXPECT_EQ(out.max_rx, 1024u);
+	EXPECT_EQ(out.tag, 0x42u);
 	EXPECT_EQ(out.services, Service::Time | Service::Lease);
 }
 

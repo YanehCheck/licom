@@ -13,28 +13,6 @@
 namespace licom::types {
 
 	/**
-	 * @brief Permissive 4-bit node type identifier (application-extensible).
-	 */
-	enum NodeType : std::uint8_t {
-		Node = 0x0,
-		Virtual = 0x1,
-		Gateway = 0x2,
-		Observer = 0x3,
-		ApplicationReserved_4 = 0x4,
-		ApplicationReserved_5 = 0x5,
-		ApplicationReserved_6 = 0x6,
-		ApplicationReserved_7 = 0x7,
-		ApplicationReserved_8 = 0x8,
-		ApplicationReserved_9 = 0x9,
-		ApplicationReserved_A = 0xA,
-		ApplicationReserved_B = 0xB,
-		ApplicationReserved_C = 0xC,
-		ApplicationReserved_D = 0xD,
-		ApplicationReserved_E = 0xE,
-		ApplicationReserved_F = 0xF,
-	};
-
-	/**
 	 * @brief Service capability flags mask.
 	 */
 	enum class Service : std::uint8_t {
@@ -74,16 +52,16 @@ namespace licom::types {
 	 * @details Layout:
 	 * - bytes 0-3 (32-bit word 0):
 	 *   - bits 0-1: plvl (priority levels encoding)
-	 *   - bits 2-5: ntype (4-bit node type)
-	 *   - bits 6-7: sreq (required SecurityPolicy level)
-	 *   - bits 8-11: spref (preferred Security Suite)
-	 *   - bits 12-14: reserved (0)
+	 *   - bits 2-3: sreq (required SecurityPolicy level)
+	 *   - bits 4-7: spref (preferred Security Suite)
+	 *   - bits 8-14: reserved (0)
 	 *   - bit 15: V (1 if node does not use non-volatile memory)
 	 *   - bits 16-31: suites (16-bit mask of supported security suites; bit N = suite N)
 	 * - bytes 4-7 (32-bit word 1):
 	 *   - bits 0-15: max_rx (u16; 0x0000..0x003F = no explicit limit, otherwise >= 64)
-	 *   - bits 16-23: reserved (0)
-	 *   - bits 24-31: services (u8 bitmask: TIME=0, RPC=1, PARAM=2, DIAG=3, LEASE=4, 5..7=reserved)
+	 *   - bits 16-23: tag (u8 application-defined role/profile tag; 0x00 = generic/unassigned)
+	 *   - bits 24-31: services (u8 bitmask: TIME=0, RPC=1, PARAM=2, DIAG=3, LEASE=4,
+	 * OTA=5, 6..7=reserved)
 	 */
 	struct Capabilities {
 		/** @brief Wire size of the capabilities field in bytes. */
@@ -91,9 +69,6 @@ namespace licom::types {
 
 		/** @brief Priority level capability code (0..3). */
 		std::uint8_t plvl = 0;
-
-		/** @brief Node type identifier (4 bits). */
-		NodeType ntype = NodeType::Node;
 
 		/** @brief Minimum security policy required by the node. */
 		SecurityPolicy sreq = SecurityPolicy::None;
@@ -109,6 +84,9 @@ namespace licom::types {
 
 		/** @brief Maximum receive message size in bytes (0x0000..0x003F = no explicit limit). */
 		std::uint16_t max_rx = 0;
+
+		/** @brief Application-defined node role/profile tag (0x00 = generic/unassigned). */
+		std::uint8_t tag = 0;
 
 		/** @brief Supported higher-level services bitmask. */
 		Service services = Service::None;
@@ -161,16 +139,14 @@ namespace licom::types {
 		}
 
 		/**
-		* @brief Builds Capabilities from compile-time configuration in config.hpp.
-	    * @param node_type Node type to advertise.
-		* lacks non-volatile storage.
-		* @param min_policy Minimum required SecurityPolicy.
-		* @param preferred_suite Preferred SecuritySuite (0x0 for no preference)
-		* @return Populated Capabilities struct.
-		*/
+		 * @brief Builds Capabilities from compile-time configuration in config.hpp.
+		 * @param node_tag Application-defined node role/profile tag (0x00 = generic/unassigned).
+		 * @param min_policy Minimum required SecurityPolicy.
+		 * @param preferred_suite Preferred SecuritySuite (0x0 for no preference).
+		 * @return Populated Capabilities struct.
+		 */
 		[[nodiscard]] static constexpr Capabilities
-		from_config(NodeType node_type = NodeType::Node,
-		            SecurityPolicy min_policy = SecurityPolicy::None,
+		from_config(std::uint8_t node_tag = 0, SecurityPolicy min_policy = SecurityPolicy::None,
 		            SecuritySuite preferred_suite = {}) {
 			Service svc = Service::None;
 			if constexpr (config::kTiming) {
@@ -229,17 +205,17 @@ namespace licom::types {
 
 			const std::uint16_t rx_limit =
 				(config::kMaxMessage >= config::kMinMessageSize && config::kMaxMessage <= 65535u)
-			                                   ? static_cast<std::uint16_t>(config::kMaxMessage)
-			                                   : static_cast<std::uint16_t>(0);
+					? static_cast<std::uint16_t>(config::kMaxMessage)
+					: static_cast<std::uint16_t>(0);
 
 			Capabilities caps{};
 			caps.plvl = encoded_plvl;
-			caps.ntype = node_type;
 			caps.sreq = min_policy;
 			caps.spref = preferred_suite;
 			caps.volatile_only = config::kVolatileStorage;
 			caps.suite_mask = suites;
 			caps.max_rx = rx_limit;
+			caps.tag = node_tag;
 			caps.services = svc;
 			return caps;
 		}
@@ -260,9 +236,9 @@ namespace licom::types {
 		[[nodiscard]] Status encode(wire::Writer& out) const;
 
 		friend constexpr bool operator==(const Capabilities& a, const Capabilities& b) {
-			return a.plvl == b.plvl && a.ntype == b.ntype && a.sreq == b.sreq &&
-			       a.spref == b.spref && a.volatile_only == b.volatile_only &&
-			       a.suite_mask == b.suite_mask && a.max_rx == b.max_rx && a.services == b.services;
+			return a.plvl == b.plvl && a.sreq == b.sreq && a.spref == b.spref &&
+			       a.volatile_only == b.volatile_only && a.suite_mask == b.suite_mask &&
+			       a.max_rx == b.max_rx && a.tag == b.tag && a.services == b.services;
 		}
 
 		friend constexpr bool operator!=(const Capabilities& a, const Capabilities& b) {

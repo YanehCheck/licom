@@ -11,6 +11,15 @@
 namespace licom::interfaces {
 
 	/**
+	 * @brief Peer identity/profile context used for key scoping and selection.
+	 */
+	struct KeyPeerContext {
+		types::NodeId peer_id = types::NodeId::solicitation();
+		types::HardwareId hw_id{}; // empty = unknown/unspecified
+		std::uint8_t tag = 0u;     // 0x00 = generic/unassigned
+	};
+
+	/**
 	 * @brief Scoped usage and suite constraints for a pre-shared key.
 	 */
 	struct KeyMetadata {
@@ -18,11 +27,22 @@ namespace licom::interfaces {
 		std::uint16_t allowed_suites = 0xFFFFu;
 
 		/**
-		 * @brief Peer scope for this key.
-		 * @details If unicast, restricts use to communication with that specific peer.
-		 *          0xFFFF (NodeId::solicitation()) allows any peer (shared key).
+		 * @brief Optional NodeId scope.
+		 * @details 0xFFFF (NodeId::solicitation()) allows any NodeId.
 		 */
 		types::NodeId peer_id = types::NodeId::solicitation();
+
+		/**
+		 * @brief Optional HardwareId scope.
+		 * @details Empty HardwareId allows any device.
+		 */
+		types::HardwareId hw_id{};
+
+		/**
+		 * @brief Optional application tag scope (from Capabilities::tag).
+		 * @details 0x00 allows any tag.
+		 */
+		std::uint8_t tag = 0u;
 
 		/** @brief True if this key may be used to protect outgoing messages. */
 		bool allow_tx = true;
@@ -30,8 +50,22 @@ namespace licom::interfaces {
 		/** @brief True if this key may be used to verify incoming messages. */
 		bool allow_rx = true;
 
+		/** @brief Specificity score for TX key selection (higher = more specific). */
+		[[nodiscard]] constexpr std::uint8_t specificity() const noexcept {
+			if (!hw_id.empty()) {
+				return 3u;
+			}
+			if (peer_id != types::NodeId::solicitation()) {
+				return 2u;
+			}
+			if (tag != 0u) {
+				return 1u;
+			}
+			return 0u;
+		}
+
 		/** @brief Returns true if this key is authorized for @p peer, @p suite, and direction. */
-		[[nodiscard]] constexpr bool allows(types::NodeId peer, types::SecuritySuite suite,
+		[[nodiscard]] constexpr bool allows(const KeyPeerContext& peer, types::SecuritySuite suite,
 		                                    bool for_tx) const noexcept {
 			if (for_tx ? !allow_tx : !allow_rx) {
 				return false;
@@ -43,16 +77,28 @@ namespace licom::interfaces {
 			if ((allowed_suites & suite_bit) == 0u) {
 				return false;
 			}
-			if (peer_id != types::NodeId::solicitation() && peer_id != peer) {
+			if (!hw_id.empty() && hw_id != peer.hw_id) {
+				return false;
+			}
+			if (peer_id != types::NodeId::solicitation() && peer_id != peer.peer_id) {
+				return false;
+			}
+			if (tag != 0u && tag != peer.tag) {
 				return false;
 			}
 			return true;
+		}
+
+		/** @brief Convenience overload when only NodeId is known. */
+		[[nodiscard]] constexpr bool allows(types::NodeId peer, types::SecuritySuite suite,
+		                                    bool for_tx) const noexcept {
+			return allows(KeyPeerContext{ peer, {}, 0u }, suite, for_tx);
 		}
 	};
 
 	/**
 	 * @brief Pre-shared key (PSK) lookup and scoping interface.
-	 * @details Implemented by the application or core::StaticKeyStore.
+	 * @details Implemented by the application or security::StaticKeyStore.
 	 */
 	class IKeyStore {
 	public:
@@ -79,10 +125,18 @@ namespace licom::interfaces {
 		 * @param out_key_id Selected key identifier on Status::Ok.
 		 * @return Status::Ok if a matching TX key exists, Status::NotFound otherwise.
 		 */
-		[[nodiscard]] virtual Status select_tx_key(types::NodeId dest,
-		                                           types::SecuritySuite suite,
+		[[nodiscard]] virtual Status select_tx_key(types::NodeId dest, types::SecuritySuite suite,
 		                                           std::uint8_t& out_key_id) const = 0;
+
+		/**
+		 * @brief Context-aware TX key selection (supports hw_id and tag scoping).
+		 * @details Defaults to delegating to select_tx_key(peer.peer_id, suite, out_key_id).
+		 */
+		[[nodiscard]] virtual Status select_tx_key(const KeyPeerContext& peer,
+		                                           types::SecuritySuite suite,
+		                                           std::uint8_t& out_key_id) const {
+			return select_tx_key(peer.peer_id, suite, out_key_id);
+		}
 	};
 
 } // namespace licom::interfaces
-

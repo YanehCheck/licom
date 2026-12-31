@@ -1,10 +1,11 @@
 #pragma once
 
-#if defined(LICOM_ENABLE_DIAG) && LICOM_ENABLE_DIAG
+#if LICOM_ENABLE_DIAG
 
 #include <cstdint>
 #include <type_traits>
 
+#include "licom/config.hpp"
 #include "licom/helpers/span.hpp"
 #include "licom/rx_tx_context.hpp"
 #include "licom/services/diag.hpp"
@@ -170,4 +171,4 @@ namespace licom::services {
 
 } // namespace licom::services
 
-#endif // defined(LICOM_ENABLE_DIAG) && LICOM_ENABLE_DIAG
+#endif // LICOM_ENABLE_DIAG

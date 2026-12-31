@@ -1,15 +1,15 @@
 #pragma once
 
-#if LICOM_ENABLE_SECURITY
+#if LICOM_ENABLE_SECURITY && LICOM_INCLUDE_DEFAULT_STATIC_KEYSTORE
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 
+#include "licom/config.hpp"
 #include "licom/helpers/span.hpp"
 #include "licom/interfaces/key_store.hpp"
 #include "licom/status.hpp"
-#include "licom/config.hpp"
 #include "licom/types/base.hpp"
 #include "licom/types/security.hpp"
 
@@ -26,13 +26,14 @@ namespace licom::security {
 	};
 
 	/**
-	 * @brief Helper to construct a KeyEntry from any std::array<uint8_t, N> (1 <= N <= kMaxSecurityKeyLength).
+	 * @brief Helper to construct a KeyEntry from any std::array<uint8_t, N> (1 <= N <=
+	 * kMaxSecurityKeyLength).
 	 */
 	template <std::size_t N>
 	[[nodiscard]] constexpr KeyEntry make_key_entry(std::uint8_t key_id,
 	                                                const std::array<std::uint8_t, N>& key,
 	                                                const interfaces::KeyMetadata& meta = {}) {
-		static_assert(N > 0u && N <= kMaxSecurityKeyLength,
+		static_assert(N > 0u && N <= config::kMaxSecurityKeyLength,
 		              "Key length must be 1..kMaxSecurityKeyLength");
 		KeyEntry e{};
 		e.key_id = key_id;
@@ -47,11 +48,12 @@ namespace licom::security {
 	/**
 	 * @brief Fixed-capacity, allocation-free IKeyStore for pre-shared keys.
 	 * @details Supports both a compile-time ROM table bound via set_keys() and runtime
-	 *          entries added via add_key(). Prefers peer-scoped keys over shared keys.
+	 *          entries added via add_key(). Selects the most specific matching key
+	 *          (hw_id > peer_id > tag > shared).
 	 */
 	class StaticKeyStore final : public interfaces::IKeyStore {
 	public:
-		inline static constexpr std::size_t kCapacity = config::kMaxSecurityKeys;
+		inline static constexpr std::size_t kDynamicCapacity = config::kMaxDynamicSecurityKeys;
 
 		StaticKeyStore() = default;
 
@@ -76,6 +78,10 @@ namespace licom::security {
 		[[nodiscard]] Status select_tx_key(types::NodeId dest, types::SecuritySuite suite,
 		                                   std::uint8_t& out_key_id) const override;
 
+		[[nodiscard]] Status select_tx_key(const interfaces::KeyPeerContext& peer,
+		                                   types::SecuritySuite suite,
+		                                   std::uint8_t& out_key_id) const override;
+
 	private:
 		struct Entry {
 			bool occupied = false;
@@ -86,7 +92,7 @@ namespace licom::security {
 		};
 
 		helpers::Span<const KeyEntry> static_keys_{};
-		std::array<Entry, kCapacity> entries_{};
+		std::array<Entry, kDynamicCapacity> dynamic_keys_{};
 	};
 
 } // namespace licom::security
@@ -94,38 +100,64 @@ namespace licom::security {
 /**
  * @brief Declares a shared (broadcast/unicast) KeyEntry.
  * @param id_val   Numeric key_id (u8).
- * @param key_arr  std::array<std::uint8_t, N> containing the key bytes.
+ * @param key_arr  constexpr std::array<std::uint8_t, N> containing the key bytes.
  * @param ...      Optional KeyMetadata override.
  */
-#define DEFINE_KEY(id_val, key_arr, ...)                                                           \
-	(void) licom_ks_ref_.add_key(                                                                  \
-		(id_val), ::licom::helpers::Span<const std::uint8_t>((key_arr).data(), (key_arr).size()),  \
-		##__VA_ARGS__);
+#define LICOM_DEFINE_KEY(id_val, key_arr, ...)                                                     \
+	::licom::security::make_key_entry((id_val), (key_arr), ##__VA_ARGS__)
 
 /**
  * @brief Declares a peer-scoped KeyEntry (peer_id = @p peer_val).
  * @param id_val   Numeric key_id (u8).
  * @param peer_val Target NodeId raw value (u16).
- * @param key_arr  std::array<std::uint8_t, N> containing the key bytes.
+ * @param key_arr  constexpr std::array<std::uint8_t, N> containing the key bytes.
  */
-#define DEFINE_PEER_KEY(id_val, peer_val, key_arr)                                                 \
-	(void) licom_ks_ref_.add_key(                                                                  \
-		(id_val), ::licom::helpers::Span<const std::uint8_t>((key_arr).data(), (key_arr).size()),  \
-		[]() {                                                                                     \
-			::licom::interfaces::KeyMetadata m{};                                                  \
-			m.peer_id = ::licom::types::NodeId(peer_val);                                          \
-			return m;                                                                              \
-		}());
+#define LICOM_DEFINE_PEER_KEY(id_val, peer_val, key_arr)                                           \
+	::licom::security::make_key_entry((id_val), (key_arr), []() constexpr {                        \
+		::licom::interfaces::KeyMetadata m{};                                                      \
+		m.peer_id = ::licom::types::NodeId(peer_val);                                              \
+		return m;                                                                                  \
+	}())
 
 /**
- * @brief Defines a table and binds it to @p store.
+ * @brief Declares a HardwareId-scoped KeyEntry (hw_id = @p hwid_val).
+ * @param id_val   Numeric key_id (u8).
+ * @param hwid_val constexpr licom::types::HardwareId.
+ * @param key_arr  constexpr std::array<std::uint8_t, N> containing the key bytes.
+ */
+#define LICOM_DEFINE_HWID_KEY(id_val, hwid_val, key_arr)                                           \
+	::licom::security::make_key_entry((id_val), (key_arr), [&]() constexpr {                       \
+		::licom::interfaces::KeyMetadata m{};                                                      \
+		m.hw_id = (hwid_val);                                                                      \
+		return m;                                                                                  \
+	}())
+
+/**
+ * @brief Declares a tag-scoped KeyEntry (tag = @p tag_val).
+ * @param id_val   Numeric key_id (u8).
+ * @param tag_val  Target application tag (u8, from Capabilities::tag).
+ * @param key_arr  constexpr std::array<std::uint8_t, N> containing the key bytes.
+ */
+#define LICOM_DEFINE_TAG_KEY(id_val, tag_val, key_arr)                                             \
+	::licom::security::make_key_entry((id_val), (key_arr), []() constexpr {                        \
+		::licom::interfaces::KeyMetadata m{};                                                      \
+		m.tag = static_cast<std::uint8_t>(tag_val);                                                \
+		return m;                                                                                  \
+	}())
+
+/**
+ * @brief Defines a compile-time KeyEntry table sized to the exact number of entries and binds it
+ *        onto @p store via set_keys().
  * @param store Target licom::security::StaticKeyStore instance.
- * @param ...   One or more DEFINE_KEY(...) / DEFINE_PEER_KEY(...) items.
+ * @param ...   One or more comma-separated LICOM_DEFINE_*_KEY(...) items.
  */
 #define LICOM_DEFINE_KEYS(store, ...)                                                              \
 	do {                                                                                           \
-		auto& licom_ks_ref_ = (store);                                                             \
-		__VA_ARGS__                                                                                \
+		static constexpr ::licom::security::KeyEntry licom_key_entries_[] = { __VA_ARGS__ };       \
+		static constexpr std::size_t licom_key_count_ =                                            \
+			sizeof(licom_key_entries_) / sizeof(licom_key_entries_[0]);                            \
+		(store).set_keys(::licom::helpers::Span<const ::licom::security::KeyEntry>(                \
+			licom_key_entries_, licom_key_count_));                                                \
 	} while (0)
 
-#endif // LICOM_ENABLE_SECURITY
+#endif // LICOM_ENABLE_SECURITY && LICOM_INCLUDE_DEFAULT_STATIC_KEYSTORE

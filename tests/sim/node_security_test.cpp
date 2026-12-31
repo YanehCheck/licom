@@ -2,7 +2,6 @@
 
 #include "licom/config.hpp"
 
-#if LICOM_ENABLE_SECURITY
 
 #include <algorithm>
 #include <array>
@@ -15,7 +14,6 @@
 #include "licom/helpers/nonce.hpp"
 #include "licom/interfaces/crypto.hpp"
 #include "licom/node.hpp"
-#include "licom/security/key_store.hpp"
 #include "licom/types/reason.hpp"
 #include "licom/wire/message.hpp"
 #include "node_test_helpers.hpp"
@@ -23,6 +21,11 @@
 #include "sim/sim_network.hpp"
 #include "sim/sim_random.hpp"
 #include "sim/sim_storage.hpp"
+
+#if LICOM_ENABLE_SECURITY && LICOM_INCLUDE_DEFAULT_STATIC_KEYSTORE
+
+#include "licom/security/key_store.hpp"
+
 #if LICOM_ENABLE_SUITE_CRC32
 #include "licom/security/crc32.hpp"
 #endif
@@ -264,8 +267,8 @@ namespace {
 		NackReason fail_reason{};
 		std::vector<std::uint8_t> payload;
 
-		static void on_response(ResponseStatus status,
-		                        Bytes payload, const ResponseRxContext& ctx) {
+		static void on_response(ResponseStatus status, Bytes payload,
+		                        const ResponseRxContext& ctx) {
 			auto* self = static_cast<RespCapture*>(ctx.user_ctx);
 			self->got_response = true;
 			++self->responses;
@@ -305,12 +308,39 @@ namespace {
 			return cfg;
 		}
 
-		static void add_key_for_suite(security::StaticKeyStore& store, std::uint8_t key_id,
-		                              std::uint8_t suite_raw,
-		                              const interfaces::KeyMetadata& meta = {}) {
+	static void set_static_key_for_suite(security::StaticKeyStore& store, std::uint8_t key_id,
+		                                     std::uint8_t suite_raw,
+		                                     const interfaces::KeyMetadata& meta = {}) {
 			if (suite_raw == kSuiteCrc32Checksum || suite_raw == kSuiteNone) {
 				return;
 			}
+			if (key_id == 1u) {
+				static constexpr security::KeyEntry kAesEntry =
+					security::make_key_entry(1u, kAes128Key);
+				static constexpr security::KeyEntry kChaChaEntry =
+					security::make_key_entry(1u, kChaCha256Key);
+				if (is_chacha_suite(suite_raw)) {
+					store.set_keys(helpers::Span<const security::KeyEntry>(&kChaChaEntry, 1u));
+				}
+				else {
+					store.set_keys(helpers::Span<const security::KeyEntry>(&kAesEntry, 1u));
+				}
+				return;
+			}
+			if (key_id == 7u) {
+				static constexpr security::KeyEntry kAesEntry7 =
+					security::make_key_entry(7u, kAes128Key);
+				static constexpr security::KeyEntry kChaChaEntry7 =
+					security::make_key_entry(7u, kChaCha256Key);
+				if (is_chacha_suite(suite_raw)) {
+					store.set_keys(helpers::Span<const security::KeyEntry>(&kChaChaEntry7, 1u));
+				}
+				else {
+					store.set_keys(helpers::Span<const security::KeyEntry>(&kAesEntry7, 1u));
+				}
+				return;
+			}
+			// Fallback for custom key_id / metadata (requires kDynamicCapacity >= 1).
 			if (is_chacha_suite(suite_raw)) {
 				ASSERT_EQ(store.add_key(key_id, as_bytes(kChaCha256Key), meta), Status::Ok);
 			}
@@ -396,8 +426,8 @@ namespace {
 
 			security::StaticKeyStore keys_a;
 			security::StaticKeyStore keys_b;
-			add_key_for_suite(keys_a, 1u, suite_raw);
-			add_key_for_suite(keys_b, 1u, suite_raw);
+			set_static_key_for_suite(keys_a, 1u, suite_raw);
+			set_static_key_for_suite(keys_b, 1u, suite_raw);
 
 			BackendHolder bh_a(keys_a);
 			BackendHolder bh_b(keys_b);
@@ -465,7 +495,7 @@ namespace {
 
 		void run_direct_backend_check(std::uint8_t suite_raw, bool expect_confidential) {
 			security::StaticKeyStore keys;
-			add_key_for_suite(keys, 7u, suite_raw);
+			set_static_key_for_suite(keys, 7u, suite_raw);
 			BackendHolder bh(keys);
 			interfaces::ICryptoBackend& backend = bh.backend;
 
@@ -545,8 +575,8 @@ namespace {
 
 			security::StaticKeyStore keys_a;
 			security::StaticKeyStore keys_b;
-			add_key_for_suite(keys_a, 1u, suite_raw);
-			add_key_for_suite(keys_b, 1u, suite_raw);
+			set_static_key_for_suite(keys_a, 1u, suite_raw);
+			set_static_key_for_suite(keys_b, 1u, suite_raw);
 
 			BackendHolder bh_a(keys_a);
 			BackendHolder bh_b(keys_b);
@@ -687,8 +717,7 @@ TEST_F(NodeSecurity, DirectBackendRejectsBadSizesAndKeys) {
 	}
 
 	security::StaticKeyStore keys;
-	ASSERT_EQ(keys.add_key(1u, as_bytes(kAes128Key)), Status::Ok);
-	ASSERT_EQ(keys.add_key(2u, as_bytes(kChaCha256Key)), Status::Ok);
+	LICOM_DEFINE_KEYS(keys, LICOM_DEFINE_KEY(1u, kAes128Key), LICOM_DEFINE_KEY(2u, kChaCha256Key));
 
 	BackendHolder bh(keys);
 	interfaces::ICryptoBackend& backend = bh.backend;
@@ -737,7 +766,7 @@ TEST_F(NodeSecurity, DirectBackendRejectsBadSizesAndKeys) {
 TEST_F(NodeSecurity, DirectBackendUnsupportedSuitesAndDeterminism) {
 	REQUIRE_CONFIG(LICOM_ENABLE_SUITE_AES128_GCM_AEAD);
 	security::StaticKeyStore keys;
-	ASSERT_EQ(keys.add_key(1u, as_bytes(kAes128Key)), Status::Ok);
+	LICOM_DEFINE_KEYS(keys, LICOM_DEFINE_KEY(1u, kAes128Key));
 	BackendHolder bh(keys);
 	interfaces::ICryptoBackend& backend = bh.backend;
 
@@ -785,8 +814,8 @@ TEST_F(NodeSecurity, CryptoSeqMonotonicAcrossRequests) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	SpyCryptoBackend spy_a(bh_a.backend);
@@ -833,8 +862,8 @@ TEST_F(NodeSecurity, CryptoSeqRetransmitUsesFreshSequence) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	SpyCryptoBackend spy_a(bh_a.backend);
@@ -888,8 +917,8 @@ TEST_F(NodeSecurity, ReplayExactDuplicateRejected) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -938,8 +967,8 @@ TEST_F(NodeSecurity, ReplayOldFramesAfterLaterFramesRejected) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -994,8 +1023,8 @@ TEST_F(NodeSecurity, ReplayOutOfOrderWithinWindowAccepted) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -1063,8 +1092,8 @@ TEST_F(NodeSecurity, ReplayBeyondWindowRejected) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -1123,9 +1152,9 @@ TEST_F(NodeSecurity, ReplayWindowsIndependentPerSender) {
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
 	security::StaticKeyStore keys_c;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_c, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_c, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	BackendHolder bh_c(keys_c);
@@ -1193,8 +1222,8 @@ TEST_F(NodeSecurity, ReplayPeerRestartKeepsNewEpochSlot) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -1251,13 +1280,14 @@ TEST_F(NodeSecurity, ReplayPeerRestartKeepsNewEpochSlot) {
 
 TEST_F(NodeSecurity, ReplayOldEpochRejectedAfterRestart) {
 	REQUIRE_CONFIG(LICOM_ENABLE_SUITE_AES128_GCM_AEAD);
+	REQUIRE_CONFIG(!LICOM_USE_VOLATILE_STORAGE);
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -1334,8 +1364,8 @@ TEST_F(NodeSecurity, NonceIsAlways12BytesAcrossKeyedSuites) {
 
 		security::StaticKeyStore keys_a;
 		security::StaticKeyStore keys_b;
-		add_key_for_suite(keys_a, 1u, suite_raw);
-		add_key_for_suite(keys_b, 1u, suite_raw);
+		set_static_key_for_suite(keys_a, 1u, suite_raw);
+		set_static_key_for_suite(keys_b, 1u, suite_raw);
 		BackendHolder bh_a(keys_a);
 		BackendHolder bh_b(keys_b);
 		SpyCryptoBackend spy_a(bh_a.backend);
@@ -1377,8 +1407,8 @@ TEST_F(NodeSecurity, NonceUniqueAcrossConsecutiveFrames) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	SpyCryptoBackend spy_a(bh_a.backend);
@@ -1429,9 +1459,9 @@ TEST_F(NodeSecurity, NonceUniqueAcrossSendersAtSameSequence) {
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
 	security::StaticKeyStore keys_c;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_c, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_c, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	BackendHolder bh_c(keys_c);
@@ -1484,8 +1514,8 @@ TEST_F(NodeSecurity, NonceUniqueAcrossRestartEpochs) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	SpyCryptoBackend spy_a(bh_a.backend);
@@ -1539,8 +1569,8 @@ TEST_F(NodeSecurity, NonceAndAadMatchBetweenTxAndRx) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	SpyCryptoBackend spy_a(bh_a.backend);
@@ -1589,8 +1619,8 @@ TEST_F(NodeSecurity, NonceChangesOnRetransmission) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteChaChaAead);
-	add_key_for_suite(keys_b, 1u, kSuiteChaChaAead);
+	set_static_key_for_suite(keys_a, 1u, kSuiteChaChaAead);
+	set_static_key_for_suite(keys_b, 1u, kSuiteChaChaAead);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	SpyCryptoBackend spy_a(bh_a.backend);
@@ -1638,8 +1668,8 @@ TEST_F(NodeSecurity, AadNonEmptyAndChangesWithHeader) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	SpyCryptoBackend spy_a(bh_a.backend);
@@ -1738,8 +1768,8 @@ TEST_F(NodeSecurity, AttackTagFlipReturnsSecurityNackAes128Gcm) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -1796,8 +1826,8 @@ TEST_F(NodeSecurity, AttackAllTruncationsRejectedAes128Gcm) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -1840,8 +1870,8 @@ TEST_F(NodeSecurity, AttackAppendedByteRejectedAes128Gcm) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -1900,8 +1930,8 @@ TEST_F(NodeSecurity, AttackPolicyDowngradeUnprotectedConfidentiality) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	SpyCryptoBackend spy_a(bh_a.backend);
@@ -1952,7 +1982,7 @@ TEST_F(NodeSecurity, AttackPolicyDowngradeAuthOnlyWhenConfidentialityRequired) {
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_b(keys_b);
 
 	licom::Node rogue(tr_a, clk, st_a, rng);
@@ -1991,6 +2021,7 @@ TEST_F(NodeSecurity, AttackPolicyDowngradeAuthOnlyWhenConfidentialityRequired) {
 
 TEST_F(NodeSecurity, AttackWrongKeySameKeyIdRejected) {
 	REQUIRE_CONFIG(LICOM_ENABLE_SUITE_AES128_GCM_AEAD);
+	REQUIRE_CONFIG(config::kMaxDynamicSecurityKeys >= 1u);
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 
@@ -2029,13 +2060,14 @@ TEST_F(NodeSecurity, AttackWrongKeySameKeyIdRejected) {
 
 TEST_F(NodeSecurity, AttackUnknownKeyIdRejected) {
 	REQUIRE_CONFIG(LICOM_ENABLE_SUITE_AES128_GCM_AEAD);
+	REQUIRE_CONFIG(config::kMaxDynamicSecurityKeys >= 1u);
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -2052,7 +2084,7 @@ TEST_F(NodeSecurity, AttackUnknownKeyIdRejected) {
 	exchange_adv(client, server);
 
 	ASSERT_EQ(keys_a.remove_key(1u), Status::Ok);
-	add_key_for_suite(keys_a, 9u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 9u, kSuiteAes128Gcm);
 
 	RespCapture cap;
 	RequestOptions opts{};
@@ -2074,9 +2106,9 @@ TEST_F(NodeSecurity, AttackCrossDestinationReplayRejected) {
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
 	security::StaticKeyStore keys_c;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_c, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_c, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	BackendHolder bh_c(keys_c);
@@ -2126,13 +2158,14 @@ TEST_F(NodeSecurity, AttackCrossDestinationReplayRejected) {
 
 TEST_F(NodeSecurity, AttackMidSessionKeyMutationRejected) {
 	REQUIRE_CONFIG(LICOM_ENABLE_SUITE_CHACHA20_POLY1305_AEAD);
+	REQUIRE_CONFIG(config::kMaxDynamicSecurityKeys >= 1u);
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteChaChaAead);
-	add_key_for_suite(keys_b, 1u, kSuiteChaChaAead);
+	set_static_key_for_suite(keys_a, 1u, kSuiteChaChaAead);
+	set_static_key_for_suite(keys_b, 1u, kSuiteChaChaAead);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -2200,8 +2233,8 @@ TEST_F(NodeSecurity, EdgeZeroLengthPayloadAllSuites) {
 
 		security::StaticKeyStore keys_a;
 		security::StaticKeyStore keys_b;
-		add_key_for_suite(keys_a, 1u, suite_raw);
-		add_key_for_suite(keys_b, 1u, suite_raw);
+		set_static_key_for_suite(keys_a, 1u, suite_raw);
+		set_static_key_for_suite(keys_b, 1u, suite_raw);
 		BackendHolder bh_a(keys_a);
 		BackendHolder bh_b(keys_b);
 
@@ -2243,8 +2276,8 @@ TEST_F(NodeSecurity, EdgeLargePayloadNearMtuAndOversized) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -2295,8 +2328,8 @@ TEST_F(NodeSecurity, EdgeRetransmitSealFailureFailsFast) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	SpyCryptoBackend spy_a(bh_a.backend);
@@ -2345,7 +2378,7 @@ TEST_F(NodeSecurity, EdgeMissingCryptoBackendFailsTx) {
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_b(keys_b);
 
 	licom::Node client(tr_a, clk, st_a, rng); // no crypto backend
@@ -2382,7 +2415,7 @@ TEST_F(NodeSecurity, EdgeMissingKeyFailsTx) {
 
 	security::StaticKeyStore empty_keys;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(empty_keys);
 	BackendHolder bh_b(keys_b);
 
@@ -2420,8 +2453,8 @@ TEST_F(NodeSecurity, EdgeBackendReportsUnsupportedSuiteFailsTx) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	SpyCryptoBackend spy_a(bh_a.backend);
@@ -2455,8 +2488,8 @@ TEST_F(NodeSecurity, EdgeNoCommonSuiteFailsTxWithoutDowngrade) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 2u, kSuiteChaChaAead);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	LICOM_DEFINE_KEYS(keys_b, LICOM_DEFINE_KEY(2u, kChaCha256Key));
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -2492,8 +2525,8 @@ TEST_F(NodeSecurity, EdgeSuiteSelectionPrefersPeerSprefAes) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	SpyCryptoBackend spy_a(bh_a.backend);
@@ -2534,8 +2567,8 @@ TEST_F(NodeSecurity, EdgeSuiteSelectionPrefersPeerSprefChaCha) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteChaChaAead);
-	add_key_for_suite(keys_b, 1u, kSuiteChaChaAead);
+	set_static_key_for_suite(keys_a, 1u, kSuiteChaChaAead);
+	set_static_key_for_suite(keys_b, 1u, kSuiteChaChaAead);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	SpyCryptoBackend spy_a(bh_a.backend);
@@ -2578,13 +2611,10 @@ TEST_F(NodeSecurity, EdgePeerScopedKeyPreferredOverSharedKey) {
 	security::StaticKeyStore keys_b;
 	security::StaticKeyStore keys_c;
 
-	interfaces::KeyMetadata peer2_meta{};
-	peer2_meta.peer_id = NodeId(2u);
-
-	ASSERT_EQ(keys_a.add_key(1u, as_bytes(kAes128Key)), Status::Ok);
-	ASSERT_EQ(keys_a.add_key(2u, as_bytes(kAltAes128Key), peer2_meta), Status::Ok);
-	ASSERT_EQ(keys_b.add_key(2u, as_bytes(kAltAes128Key)), Status::Ok);
-	ASSERT_EQ(keys_c.add_key(1u, as_bytes(kAes128Key)), Status::Ok);
+	LICOM_DEFINE_KEYS(keys_a, LICOM_DEFINE_KEY(1u, kAes128Key),
+	                  LICOM_DEFINE_PEER_KEY(2u, 2u, kAltAes128Key));
+	LICOM_DEFINE_KEYS(keys_b, LICOM_DEFINE_KEY(2u, kAltAes128Key));
+	LICOM_DEFINE_KEYS(keys_c, LICOM_DEFINE_KEY(1u, kAes128Key));
 
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
@@ -2747,8 +2777,8 @@ TEST_F(NodeSecurity, EdgeResponseIsAlsoProtected) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	SpyCryptoBackend spy_b(bh_b.backend);
@@ -2798,8 +2828,8 @@ TEST_F(NodeSecurity, EdgeBidirectionalConcurrentRequests) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -2855,15 +2885,10 @@ TEST_F(NodeSecurity, EdgeMixedSuiteClientsOnOneServer) {
 	security::StaticKeyStore keys_b;
 	security::StaticKeyStore keys_c;
 
-	interfaces::KeyMetadata meta_a{};
-	meta_a.peer_id = NodeId(1u);
-	interfaces::KeyMetadata meta_c{};
-	meta_c.peer_id = NodeId(3u);
-
-	add_key_for_suite(keys_a, 1u, kSuiteChaChaAead);
-	add_key_for_suite(keys_c, 2u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteChaChaAead, meta_a);
-	add_key_for_suite(keys_b, 2u, kSuiteAes128Gcm, meta_c);
+	LICOM_DEFINE_KEYS(keys_a, LICOM_DEFINE_KEY(1u, kChaCha256Key));
+	LICOM_DEFINE_KEYS(keys_c, LICOM_DEFINE_KEY(2u, kAes128Key));
+	LICOM_DEFINE_KEYS(keys_b, LICOM_DEFINE_PEER_KEY(1u, 1u, kChaCha256Key),
+	                  LICOM_DEFINE_PEER_KEY(2u, 3u, kAes128Key));
 
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
@@ -2922,6 +2947,7 @@ TEST_F(NodeSecurity, EdgeMixedSuiteClientsOnOneServer) {
 }
 
 TEST_F(NodeSecurity, EdgeKeyStoreCrudCapacityAndValidation) {
+	REQUIRE_CONFIG(config::kMaxDynamicSecurityKeys >= 1u);
 	security::StaticKeyStore store;
 	EXPECT_EQ(store.count(), 0u);
 
@@ -2958,10 +2984,10 @@ TEST_F(NodeSecurity, EdgeKeyStoreCrudCapacityAndValidation) {
 		Status::NotFound);
 
 	// Fill to kCapacity and confirm NoResources on overflow.
-	for (std::size_t i = 0u; i < security::StaticKeyStore::kCapacity; ++i) {
+	for (std::size_t i = 0u; i < security::StaticKeyStore::kDynamicCapacity; ++i) {
 		ASSERT_EQ(store.add_key(static_cast<std::uint8_t>(i), as_bytes(kAes128Key)), Status::Ok);
 	}
-	EXPECT_EQ(store.count(), security::StaticKeyStore::kCapacity);
+	EXPECT_EQ(store.count(), security::StaticKeyStore::kDynamicCapacity);
 	EXPECT_EQ(store.add_key(200u, as_bytes(kAes128Key)), Status::NoResources);
 
 	store.clear();
@@ -2987,8 +3013,8 @@ TEST_F(NodeSecurity, AttackPolicyDowngradeRealAuthOnlyWhenConfidentialityRequire
 
 	security::StaticKeyStore local_keys_a;
 	security::StaticKeyStore local_keys_b;
-	ASSERT_EQ(local_keys_a.add_key(1u, as_bytes(kAes128Key)), Status::Ok);
-	ASSERT_EQ(local_keys_b.add_key(1u, as_bytes(kAes128Key)), Status::Ok);
+	LICOM_DEFINE_KEYS(local_keys_a, LICOM_DEFINE_KEY(1u, kAes128Key));
+	LICOM_DEFINE_KEYS(local_keys_b, LICOM_DEFINE_KEY(1u, kAes128Key));
 	BackendHolder local_bh_a(local_keys_a);
 	BackendHolder local_bh_b(local_keys_b);
 
@@ -3025,8 +3051,8 @@ TEST_F(NodeSecurity, AttackPolicyDowngradeRealAuthOnlyWhenConfidentialityRequire
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	ASSERT_EQ(keys_a.add_key(1u, as_bytes(kAes128Key)), Status::Ok);
-	ASSERT_EQ(keys_b.add_key(1u, as_bytes(kAes128Key)), Status::Ok);
+	LICOM_DEFINE_KEYS(keys_a, LICOM_DEFINE_KEY(1u, kAes128Key));
+	LICOM_DEFINE_KEYS(keys_b, LICOM_DEFINE_KEY(1u, kAes128Key));
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	SpyCryptoBackend spy_a(bh_a.backend);
@@ -3118,8 +3144,8 @@ TEST_F(NodeSecurity, AttackPolicyDowngradeCrc32AndUnprotectedWhenAuthenticityReq
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	ASSERT_EQ(keys_a.add_key(1u, as_bytes(kAes128Key)), Status::Ok);
-	ASSERT_EQ(keys_b.add_key(1u, as_bytes(kAes128Key)), Status::Ok);
+	LICOM_DEFINE_KEYS(keys_a, LICOM_DEFINE_KEY(1u, kAes128Key));
+	LICOM_DEFINE_KEYS(keys_b, LICOM_DEFINE_KEY(1u, kAes128Key));
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -3155,8 +3181,8 @@ TEST_F(NodeSecurity, EdgeAsymmetricSreqUpgradesTxToPeerRequirement) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, SecuritySuite::aes128_gcm_aead().raw());
-	add_key_for_suite(keys_b, 1u, SecuritySuite::aes128_gcm_aead().raw());
+	set_static_key_for_suite(keys_a, 1u, SecuritySuite::aes128_gcm_aead().raw());
+	set_static_key_for_suite(keys_b, 1u, SecuritySuite::aes128_gcm_aead().raw());
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 	SpyCryptoBackend spy_a(bh_a.backend);
@@ -3208,8 +3234,8 @@ TEST_F(NodeSecurity, ReplayWindowUnchangedAfterFailedAuth) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -3264,10 +3290,10 @@ TEST_F(NodeSecurity, ReplayWindowsIndependentPerKeyId) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	ASSERT_EQ(keys_a.add_key(1u, as_bytes(kAes128Key)), Status::Ok);
-	ASSERT_EQ(keys_a.add_key(2u, as_bytes(kAltAes128Key)), Status::Ok);
-	ASSERT_EQ(keys_b.add_key(1u, as_bytes(kAes128Key)), Status::Ok);
-	ASSERT_EQ(keys_b.add_key(2u, as_bytes(kAltAes128Key)), Status::Ok);
+	LICOM_DEFINE_KEYS(keys_a, LICOM_DEFINE_KEY(1u, kAes128Key),
+	                  LICOM_DEFINE_KEY(2u, kAltAes128Key));
+	LICOM_DEFINE_KEYS(keys_b, LICOM_DEFINE_KEY(1u, kAes128Key),
+	                  LICOM_DEFINE_KEY(2u, kAltAes128Key));
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -3293,8 +3319,7 @@ TEST_F(NodeSecurity, ReplayWindowsIndependentPerKeyId) {
 	RespCapture c1;
 	opts_k1.user_ctx = &c1;
 	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
-	                         &RespCapture::on_response, &RespCapture::on_failure,
-	                         opts_k1),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts_k1),
 	          Status::Ok);
 	clear_hook();
 	ASSERT_EQ(server.poll(), Status::Ok);
@@ -3333,8 +3358,8 @@ TEST_F(NodeSecurity, InitialCryptoSeqHasMsbCleared) {
 
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_a, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
 
@@ -3359,19 +3384,24 @@ TEST_F(NodeSecurity, AttackKeyPermissionViolationRejected) {
 	security::StaticKeyStore keys_a;
 	security::StaticKeyStore keys_b;
 
-	ASSERT_EQ(keys_a.add_key(3u, as_bytes(kAes128Key)), Status::Ok);
-	ASSERT_EQ(keys_b.add_key(3u, as_bytes(kAes128Key)), Status::Ok);
+	static constexpr interfaces::KeyMetadata kTxOnly = []() constexpr {
+		interfaces::KeyMetadata m{};
+		m.allow_tx = true;
+		m.allow_rx = false;
+		return m;
+	}();
+	static constexpr interfaces::KeyMetadata kRxOnly = []() constexpr {
+		interfaces::KeyMetadata m{};
+		m.allow_tx = false;
+		m.allow_rx = true;
+		return m;
+	}();
 
-	interfaces::KeyMetadata tx_only{};
-	tx_only.allow_tx = true;
-	tx_only.allow_rx = false;
-	interfaces::KeyMetadata rx_only{};
-	rx_only.allow_tx = false;
-	rx_only.allow_rx = true;
-
-	ASSERT_EQ(keys_a.add_key(1u, as_bytes(kAes128Key), tx_only), Status::Ok);
-	ASSERT_EQ(keys_b.add_key(1u, as_bytes(kAes128Key), tx_only), Status::Ok);
-	ASSERT_EQ(keys_a.add_key(2u, as_bytes(kAltAes128Key), rx_only), Status::Ok);
+	LICOM_DEFINE_KEYS(keys_a, LICOM_DEFINE_KEY(3u, kAes128Key),
+	                  LICOM_DEFINE_KEY(1u, kAes128Key, kTxOnly),
+	                  LICOM_DEFINE_KEY(2u, kAltAes128Key, kRxOnly));
+	LICOM_DEFINE_KEYS(keys_b, LICOM_DEFINE_KEY(3u, kAes128Key),
+	                  LICOM_DEFINE_KEY(1u, kAes128Key, kTxOnly));
 
 	BackendHolder bh_a(keys_a);
 	BackendHolder bh_b(keys_b);
@@ -3451,7 +3481,7 @@ TEST_F(NodeSecurity, AttackReservedSuiteIdRejected) {
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 
 	security::StaticKeyStore keys_b;
-	add_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
+	set_static_key_for_suite(keys_b, 1u, kSuiteAes128Gcm);
 	BackendHolder bh_b(keys_b);
 
 	licom::Node server(tr_b, clk, st_b, rng, &bh_b.backend, &keys_b);
@@ -3492,8 +3522,9 @@ TEST_F(NodeSecurity, AttackReservedSuiteIdRejected) {
 	}
 }
 
+#if LICOM_INCLUDE_SUITE_CRC32
+
 TEST_F(NodeSecurity, Crc32IgnoresKeyIdAndCryptoSeq) {
-	REQUIRE_CONFIG(LICOM_ENABLE_SUITE_CRC32);
 	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
 	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
 
@@ -3545,7 +3576,143 @@ TEST_F(NodeSecurity, Crc32IgnoresKeyIdAndCryptoSeq) {
 	EXPECT_EQ(echo_b.calls, 1u);
 }
 
-#else // !LICOM_ENABLE_SECURITY
+#endif // LICOM_INCLUDE_SUITE_CRC32
+
+TEST_F(NodeSecurity, EdgeKeySelectionPrecedenceHwOverIdOverTagOverShared) {
+	REQUIRE_CONFIG(LICOM_ENABLE_SUITE_AES128_GCM_AEAD);
+	REQUIRE_CONFIG(config::kMaxDynamicSecurityKeys >= 1u);
+	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
+	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
+
+	const std::array<std::uint8_t, 4u> raw_hw_b{ 0x11u, 0x22u, 0x33u, 0x44u };
+	HardwareId hw_b{};
+	ASSERT_TRUE(hw_b.assign(as_bytes(raw_hw_b)));
+	constexpr std::uint8_t tag_b = 0x07u;
+
+	security::StaticKeyStore keys_a;
+	security::StaticKeyStore keys_b;
+
+	// Insert in reverse specificity order (shared -> tag -> peer -> hw).
+	LICOM_DEFINE_KEYS(keys_a, LICOM_DEFINE_KEY(1u, kAes128Key),
+	                  LICOM_DEFINE_TAG_KEY(2u, 0x07u, kAes128Key),
+	                  LICOM_DEFINE_PEER_KEY(3u, 2u, kAes128Key));
+	interfaces::KeyMetadata hw_meta{};
+	hw_meta.hw_id = hw_b;
+	ASSERT_EQ(keys_a.add_key(4u, as_bytes(kAltAes128Key), hw_meta), Status::Ok);
+
+	LICOM_DEFINE_KEYS(keys_b, LICOM_DEFINE_KEY(1u, kAes128Key),
+	                  LICOM_DEFINE_KEY(4u, kAltAes128Key));
+
+	BackendHolder bh_a(keys_a);
+	BackendHolder bh_b(keys_b);
+	SpyCryptoBackend spy_a(bh_a.backend);
+
+	licom::Node client(tr_a, clk, st_a, rng, &spy_a, &keys_a);
+	licom::Node server(tr_b, clk, st_b, rng, &bh_b.backend, &keys_b);
+
+	NodeConfig cfg_a = make_sec_cfg(NodeId(1u), SecurityPolicy::Confidentiality,
+	                                SecuritySuite::aes128_gcm_aead(), kMaskAesGcm);
+	NodeConfig cfg_b = make_sec_cfg(NodeId(2u), SecurityPolicy::Confidentiality,
+	                                SecuritySuite::aes128_gcm_aead(), kMaskAesGcm);
+	cfg_b.capabilities.tag = tag_b;
+	ASSERT_TRUE(cfg_b.hardware_id.assign(as_bytes(raw_hw_b)));
+
+	ASSERT_EQ(client.init(cfg_a), Status::Ok);
+	ASSERT_EQ(server.init(cfg_b), Status::Ok);
+	bind_echo(server, ep_b, echo_b);
+	exchange_adv(client, server);
+
+	spy_a.reset_stats();
+	RespCapture cap;
+	RequestOptions opts{};
+	opts.user_ctx = &cap;
+	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts),
+	          Status::Ok);
+	ASSERT_EQ(spy_a.seal_records().size(), 1u);
+	EXPECT_EQ(spy_a.seal_records().front().key_id, 4u);
+
+	ASSERT_EQ(server.poll(), Status::Ok);
+	ASSERT_EQ(client.poll(), Status::Ok);
+	EXPECT_TRUE(cap.got_response);
+	EXPECT_EQ(echo_b.calls, 1u);
+}
+
+TEST_F(NodeSecurity, AttackRxKeyHwIdAndTagMismatchRejected) {
+	REQUIRE_CONFIG(LICOM_ENABLE_SUITE_AES128_GCM_AEAD);
+	REQUIRE_CONFIG(config::kMaxDynamicSecurityKeys >= 1u);
+	auto& tr_a = net.add_node(SimNetwork::make_addr(1u));
+	auto& tr_b = net.add_node(SimNetwork::make_addr(2u));
+
+	const std::array<std::uint8_t, 4u> raw_hw_a{ 0xAAu, 0xBBu, 0xCCu, 0xDDu };
+	const std::array<std::uint8_t, 4u> raw_hw_wrong{ 0xDEu, 0xADu, 0xBEu, 0xEFu };
+	HardwareId hw_wrong{};
+	ASSERT_TRUE(hw_wrong.assign(as_bytes(raw_hw_wrong)));
+
+	security::StaticKeyStore keys_a;
+	security::StaticKeyStore keys_b;
+
+	LICOM_DEFINE_KEYS(keys_a, LICOM_DEFINE_KEY(3u, kAes128Key), LICOM_DEFINE_KEY(1u, kAes128Key),
+	                  LICOM_DEFINE_KEY(2u, kAltAes128Key));
+	LICOM_DEFINE_KEYS(keys_b, LICOM_DEFINE_KEY(3u, kAes128Key),
+	                  LICOM_DEFINE_TAG_KEY(2u, 0x99u, kAltAes128Key));
+	interfaces::KeyMetadata wrong_hw_meta{};
+	wrong_hw_meta.hw_id = hw_wrong;
+	ASSERT_EQ(keys_b.add_key(1u, as_bytes(kAes128Key), wrong_hw_meta), Status::Ok);
+
+	BackendHolder bh_a(keys_a);
+	BackendHolder bh_b(keys_b);
+
+	licom::Node client(tr_a, clk, st_a, rng, &bh_a.backend, &keys_a);
+	licom::Node server(tr_b, clk, st_b, rng, &bh_b.backend, &keys_b);
+
+	NodeConfig cfg_a = make_sec_cfg(NodeId(1u), SecurityPolicy::Confidentiality,
+	                                SecuritySuite::aes128_gcm_aead(), kMaskAesGcm);
+	cfg_a.capabilities.tag = 0x05u;
+	ASSERT_TRUE(cfg_a.hardware_id.assign(as_bytes(raw_hw_a)));
+
+	NodeConfig cfg_b = make_sec_cfg(NodeId(2u), SecurityPolicy::Confidentiality,
+	                                SecuritySuite::aes128_gcm_aead(), kMaskAesGcm);
+
+	ASSERT_EQ(client.init(cfg_a), Status::Ok);
+	ASSERT_EQ(server.init(cfg_b), Status::Ok);
+	bind_echo(server, ep_b, echo_b);
+	exchange_adv(client, server);
+
+	// Key 1 has mismatched hw_id on server -> rejected.
+	RespCapture cap_hw;
+	RequestOptions opts_hw{};
+	opts_hw.user_ctx = &cap_hw;
+	opts_hw.key_id = 1u;
+	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts_hw),
+	          Status::Ok);
+	ASSERT_EQ(server.poll(), Status::Ok);
+	EXPECT_EQ(echo_b.calls, 0u);
+
+	// Key 2 has mismatched tag on server -> rejected.
+	RespCapture cap_tag;
+	RequestOptions opts_tag{};
+	opts_tag.user_ctx = &cap_tag;
+	opts_tag.key_id = 2u;
+	ASSERT_EQ(client.request(NodeId(2u), EndpointId(1u), as_bytes(kSecretMarker),
+	                         &RespCapture::on_response, &RespCapture::on_failure, opts_tag),
+	          Status::Ok);
+	ASSERT_EQ(server.poll(), Status::Ok);
+	EXPECT_EQ(echo_b.calls, 0u);
+}
+
+#else // !(LICOM_ENABLE_SECURITY  && LICOM_INCLUDE_DEFAULT_STATIC_KEYSTORE)
+
+namespace {
+	using namespace licom;
+	using namespace licom::sim;
+	using namespace licom::test;
+	using namespace licom::types;
+	using namespace licom::wire;
+
+	using Bytes = helpers::Span<const std::uint8_t>;
+} // namespace
 
 TEST(NodeSecurityDisabled, IncomingSecuritySectionReturnsUnsupportedNack) {
 	SimClock clk;
@@ -3578,7 +3745,9 @@ TEST(NodeSecurityDisabled, IncomingSecuritySectionReturnsUnsupportedNack) {
 
 	ASSERT_EQ(tr_a.send_unicast(SimNetwork::make_addr(2u), mb.written(), Priority::default_value()),
 	          Status::Ok);
-	ASSERT_EQ(server.poll(), Status::Ok);
+	for (int i = 0; i < 8; ++i) {
+		ASSERT_EQ(server.poll(), Status::Ok);
+	}
 
 	std::array<std::uint8_t, LICOM_MAX_MESSAGE> rx{};
 	std::size_t rx_len = 0u;
@@ -3592,7 +3761,7 @@ TEST(NodeSecurityDisabled, IncomingSecuritySectionReturnsUnsupportedNack) {
 	ASSERT_EQ(it.next(parsed), Status::Ok);
 	ASSERT_EQ(parsed.type, SectionType::Ack);
 	EXPECT_TRUE(parsed.data.ack.nack);
-	EXPECT_EQ(parsed.data.ack.reason, NackReason::unsupported());
+	EXPECT_EQ(parsed.data.ack.reason, NackReason::security());
 }
 
 #endif // LICOM_ENABLE_SECURITY

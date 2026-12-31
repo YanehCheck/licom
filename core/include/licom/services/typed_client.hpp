@@ -11,15 +11,16 @@
 
 #include "licom/config.hpp"
 #include "licom/helpers/span.hpp"
-#include "licom/rx_tx_context.hpp"
+#include "licom/rx_tx_context.hpp"	
 #include "licom/simpleargs/reader.hpp"
 #include "licom/simpleargs/writer.hpp"
 #include "licom/status.hpp"
 #include "licom/types/base.hpp"
 #include "licom/types/reason.hpp"
 #include "licom/types/requests.hpp"
+#include "licom/state/request_table.hpp"
 
-namespace licom::services {
+namespace licom::services::detail {
 
 	// Function-pointer traits
 
@@ -198,6 +199,6 @@ namespace licom::services {
 		}
 	}
 
-} // namespace licom::services
+} // namespace licom::services::detail
 
-#endif // LICOM_ENABLE_RPC || LICOM_ENABLE_PARAM || LICOM_ENABLE_DIAG
+#endif // LICOM_ENABLE_RPC || LICOM_ENABLE_PARAM || LICOM_ENABLE_DIAG || LICOM_ENABLE_OTA

@@ -1,3 +1,7 @@
+#if LICOM_ENABLE_RPC || LICOM_ENABLE_PARAM || LICOM_ENABLE_DIAG || LICOM_ENABLE_LEASE ||           \
+	LICOM_ENABLE_OTA
+
+
 #include <cstdint>
 #include <type_traits>
 
@@ -72,3 +76,6 @@ static_assert(Type::f64().is_valid_element() && !Type::str().is_valid_element())
 static_assert(!Type::void_type().is_valid_element() && !Type::array().is_valid_element());
 static_assert(type_of_v<std::int32_t> == Type::i32() && type_of_v<double> == Type::f64());
 static_assert(std::is_trivially_copyable_v<Value>);
+
+#endif // LICOM_ENABLE_RPC || LICOM_ENABLE_PARAM || LICOM_ENABLE_DIAG || LICOM_ENABLE_LEASE ||
+       // LICOM_ENABLE_OTA

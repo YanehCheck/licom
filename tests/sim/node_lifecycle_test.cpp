@@ -39,6 +39,7 @@ namespace {
 } // namespace
 
 TEST_F(NodeLifecycle, InitLoadsAndIncrementsEpochWithWrap) {
+	REQUIRE_CONFIG(!LICOM_USE_VOLATILE_STORAGE);
 	SimStorage storage;
 	auto& tr = net.add_node(SimNetwork::make_addr(1u));
 
@@ -127,8 +128,12 @@ TEST_F(NodeLifecycle, SolicitLeaveRejoinAndMaxRx) {
 
 	// Targeted solicit -> unicast ADV with max_rx=128.
 	ASSERT_EQ(b.solicit(NodeId(1u)), Status::Ok);
-	ASSERT_EQ(a.poll(), Status::Ok);
-	ASSERT_EQ(b.poll(), Status::Ok);
+	for (int i = 0; i < 8; ++i) {
+		ASSERT_EQ(a.poll(), Status::Ok);
+	}
+	for (int i = 0; i < 8; ++i) {
+		ASSERT_EQ(b.poll(), Status::Ok);
+	}
 
 	const state::PeerEntry* peer_a = b.state().peers.find(NodeId(1u));
 	ASSERT_NE(peer_a, nullptr);
@@ -146,14 +151,18 @@ TEST_F(NodeLifecycle, SolicitLeaveRejoinAndMaxRx) {
 	const RestartEpoch epoch_before = a.state().self_epoch;
 	ASSERT_EQ(a.leave(), Status::Ok);
 	EXPECT_EQ(a.identity_state(), IdentityState::Halted);
-	ASSERT_EQ(b.poll(), Status::Ok);
+	for (int i = 0; i < 8; ++i) {
+		ASSERT_EQ(b.poll(), Status::Ok);
+	}
 	EXPECT_EQ(b.state().peers.find(NodeId(1u)), nullptr);
 	ASSERT_EQ(events_b.size(), 2u);
 	EXPECT_EQ(events_b[1].second, PeerEvent::Left);
 
 	ASSERT_EQ(a.init(cfg_a), Status::Ok);
+#if !LICOM_USE_VOLATILE_STORAGE
 	EXPECT_EQ(a.state().self_epoch,
 	          RestartEpoch(static_cast<std::uint8_t>(epoch_before.raw() + 1u)));
+#endif // !LICOM_USE_VOLATILE_STORAGE
 }
 
 TEST_F(NodeLifecycle, PeriodicAdvertiseRefreshBeforeTtl) {
@@ -235,26 +244,20 @@ TEST_F(NodeLifecycle, ThreeNodeStartupAdvertisesPopulatePeers) {
 	EXPECT_EQ(c.state().peers.find(NodeId(2u))->addr, tr_b.address());
 }
 
-TEST_F(NodeLifecycle, EvictsObserverPeersFirstWhenFull) {
+TEST_F(NodeLifecycle, RejectsPeersWhenFull) {
 	state::PeerTable table;
 	const state::LinkAddress addr = SimNetwork::make_addr(1u);
 
-	// Fill table with one OBSERVER in the middle.
-	const NodeId obs_id(0x0002u);
 	for (std::size_t i = 0u; i < LICOM_MAX_PEERS; ++i) {
 		const NodeId id(static_cast<std::uint16_t>(i + 1u));
-		Capabilities caps{};
-		if (id == obs_id) {
-			caps.ntype = NodeType::Observer;
-		}
-		ASSERT_NE(table.upsert(id, addr, RestartEpoch(1u), caps, 5000u, 0u, false), nullptr);
+		ASSERT_NE(table.upsert(id, addr, RestartEpoch(1u), Capabilities{}, 5000u, 0u, false),
+		          nullptr);
 	}
-	ASSERT_NE(table.find(obs_id), nullptr);
+	ASSERT_EQ(table.size(), LICOM_MAX_PEERS);
 
-	// Evicts OBSERVER first.
+	// Table is full; new peer must be rejected.
 	const NodeId new_id(static_cast<std::uint16_t>(LICOM_MAX_PEERS + 1u));
-	ASSERT_NE(table.upsert(new_id, addr, RestartEpoch(1u), Capabilities{}, 5000u, 0u, false),
+	EXPECT_EQ(table.upsert(new_id, addr, RestartEpoch(1u), Capabilities{}, 5000u, 0u, false),
 	          nullptr);
-	EXPECT_EQ(table.find(obs_id), nullptr);
-	EXPECT_NE(table.find(new_id), nullptr);
+	EXPECT_EQ(table.find(new_id), nullptr);
 }

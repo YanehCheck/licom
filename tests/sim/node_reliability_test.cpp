@@ -169,9 +169,13 @@ TEST_F(NodeReliability, BackoffMaxRetriesAndLossRecovery) {
 	a.tick();
 	EXPECT_EQ(tr_b.pending_rx(), 1u);
 
-	ASSERT_EQ(b.poll(), Status::Ok);
+	for (int i = 0; i < 4; ++i) {
+		ASSERT_EQ(b.poll(), Status::Ok);
+	}
 	EXPECT_EQ(pub_cap.items.size(), 1u);
-	ASSERT_EQ(a.poll(), Status::Ok);
+	for (int i = 0; i < 4; ++i) {
+		ASSERT_EQ(a.poll(), Status::Ok);
+	}
 	EXPECT_EQ(a.state().inflight.size(), 0u);
 	EXPECT_EQ(fail_cap.count, 0u);
 
@@ -197,7 +201,6 @@ TEST_F(NodeReliability, BackoffMaxRetriesAndLossRecovery) {
 	EXPECT_EQ(fail_cap.last_dest, NodeId(2u));
 	EXPECT_EQ(fail_cap.last_seq, SequenceNumber(2u));
 }
-
 TEST_F(NodeReliability, PermanentNackAbortsTransientRetries) {
 	ASSERT_NO_FATAL_FAILURE(init_pair());
 

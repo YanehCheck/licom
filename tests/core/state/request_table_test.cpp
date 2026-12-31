@@ -20,11 +20,9 @@ namespace {
 	using licom::types::SequenceNumber;
 	using licom::types::TransactionId;
 
-	void dummy_response(NodeId, ApplicationService, TransactionId, ResponseStatus,
-	                    Span<const std::uint8_t>, const SectionModifiers& modifiers, void*) {
-	}
+	void dummy_response(ResponseStatus, Span<const std::uint8_t>, const licom::ResponseRxContext&) {}
 
-	void dummy_failure(NodeId, ApplicationService, TransactionId, NackReason, void*) {}
+	void dummy_failure(NackReason, const licom::RequestFailureContext&) {}
 
 } // namespace
 

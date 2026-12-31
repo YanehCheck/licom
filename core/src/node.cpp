@@ -12,7 +12,7 @@
 
 namespace licom {
 
-#if defined(LICOM_ENABLE_DIAG) && LICOM_ENABLE_DIAG
+#if LICOM_ENABLE_DIAG
 #define LICOM_DIAG_INC(counter) (++diag_counters_.counter)
 #define LICOM_DIAG_TX(expr)                                                                        \
 	([&]() -> Status {                                                                             \
@@ -137,7 +137,7 @@ namespace licom {
 		}
 
 		const std::uint32_t now_ms = clock_.now_ms();
-#if defined(LICOM_ENABLE_DIAG) && LICOM_ENABLE_DIAG
+#if LICOM_ENABLE_DIAG
 		boot_ms_ = now_ms;
 		diag_counters_ = {};
 #endif
@@ -175,7 +175,7 @@ namespace licom {
 		state_.requests.drain([](const state::RequestEntry& req) {
 			if (req.on_failure != nullptr) {
 				RequestFailureContext ctx{ req.dest, types::ApplicationService(req.srv),
-					                         types::TransactionId(req.tx_id), req.user_ctx };
+					                       types::TransactionId(req.tx_id), req.user_ctx };
 
 				req.on_failure(types::NackReason::unspecified(), ctx);
 			}
@@ -323,8 +323,7 @@ namespace licom {
 			(void) state_.inflight.remove(expired.dest, expired.seq);
 			if (expired.on_failure != nullptr) {
 				RequestFailureContext ctx{ expired.dest, types::ApplicationService(expired.srv),
-					                         types::TransactionId(expired.tx_id),
-					                         expired.user_ctx };
+					                       types::TransactionId(expired.tx_id), expired.user_ctx };
 				expired.on_failure(types::NackReason::unspecified(), ctx);
 			}
 		});
@@ -1574,8 +1573,7 @@ namespace licom {
 
 				switch (section.type) {
 					case wire::SectionType::Advertisement:
-						departure =
-							departure || (section.data.advertisement.ttl == 0u &&
+						departure = departure || (section.data.advertisement.ttl == 0u &&
 						                          section.data.advertisement.ver ==
 						                              config::kProtocolVersionMajor);
 						has_control = true;
@@ -2363,8 +2361,7 @@ namespace licom {
 				std::uint16_t requested_max_chunk = 0u;
 				std::uint32_t target_version = 0u;
 				helpers::Span<const std::uint8_t> digest{};
-				if (r.read(image_size) != Status::Ok ||
-				    r.read(requested_max_chunk) != Status::Ok ||
+				if (r.read(image_size) != Status::Ok || r.read(requested_max_chunk) != Status::Ok ||
 				    r.read(target_version) != Status::Ok || r.read_bytes(digest) != Status::Ok ||
 				    !r.at_end()) {
 					return types::ResponseStatus::bad_args();
@@ -2391,7 +2388,8 @@ namespace licom {
 				const std::size_t rx_chunk_cap =
 					rx_limit > kOtaChunkWireOverhead ? rx_limit - kOtaChunkWireOverhead : 0u;
 
-				std::size_t accepted = std::min<std::size_t>(requested_max_chunk, storage_max_chunk);
+				std::size_t accepted =
+					std::min<std::size_t>(requested_max_chunk, storage_max_chunk);
 				accepted = std::min<std::size_t>(accepted, rx_chunk_cap);
 				if (cfg_.ota.max_chunk_size > 0u) {
 					accepted = std::min<std::size_t>(accepted, cfg_.ota.max_chunk_size);
@@ -2480,11 +2478,11 @@ namespace licom {
 
 				const helpers::Span<const std::uint8_t> expected_digest(ota_session_.digest.data(),
 				                                                        ota_session_.digest_len);
-				const bool ok = (ota_session_.expected_offset == ota_session_.image_size) &&
-				                (cfg_.ota.storage != nullptr) &&
-				                (cfg_.ota.storage->verify(expected_digest) == Status::Ok) &&
-				                (cfg_.ota.storage->mark_bootable(ota_session_.target_version) ==
-				                 Status::Ok);
+				const bool ok =
+					(ota_session_.expected_offset == ota_session_.image_size) &&
+					(cfg_.ota.storage != nullptr) &&
+					(cfg_.ota.storage->verify(expected_digest) == Status::Ok) &&
+					(cfg_.ota.storage->mark_bootable(ota_session_.target_version) == Status::Ok);
 				if (!ok) {
 					clear_ota_session();
 					return types::ResponseStatus::error();
@@ -2582,8 +2580,7 @@ namespace licom {
 		}
 	}
 
-	void Node::finish_ota_update_fail(types::NackReason reason,
-	                                  const RequestFailureContext& ctx) {
+	void Node::finish_ota_update_fail(types::NackReason reason, const RequestFailureContext& ctx) {
 		const state::RequestFailureCallback cb = ota_client_.on_fail;
 		RequestFailureContext out_ctx = ctx;
 		out_ctx.user_ctx = ota_client_.user_ctx;
@@ -2597,8 +2594,8 @@ namespace licom {
 		const std::size_t remaining =
 			ota_client_.image.size() - static_cast<std::size_t>(ota_client_.offset);
 		const std::size_t len = std::min<std::size_t>(ota_client_.chunk_size, remaining);
-		const helpers::Span<const std::uint8_t> slice(
-			ota_client_.image.data() + ota_client_.offset, len);
+		const helpers::Span<const std::uint8_t> slice(ota_client_.image.data() + ota_client_.offset,
+		                                              len);
 
 		std::array<std::uint8_t, LICOM_MAX_MESSAGE> arg_buf{};
 		wire::Writer wire_out(arg_buf.data(), arg_buf.size());
@@ -2608,7 +2605,7 @@ namespace licom {
 		writer.put_bytes(slice);
 		if (!writer.ok()) {
 			const RequestFailureContext fctx{ ota_client_.dest, types::ApplicationService::ota(),
-				                                types::TransactionId(0u), ota_client_.user_ctx };
+				                              types::TransactionId(0u), ota_client_.user_ctx };
 			finish_ota_update_fail(types::NackReason::too_large(), fctx);
 			return;
 		}
@@ -2621,7 +2618,7 @@ namespace licom {
 			&Node::on_ota_update_chunk_resp, &Node::on_ota_update_fail, ota_client_.opts);
 		if (s != Status::Ok) {
 			const RequestFailureContext fctx{ ota_client_.dest, types::ApplicationService::ota(),
-				                                types::TransactionId(0u), ota_client_.user_ctx };
+				                              types::TransactionId(0u), ota_client_.user_ctx };
 			finish_ota_update_fail(types::NackReason::no_resources(), fctx);
 		}
 	}
@@ -2711,9 +2708,9 @@ namespace licom {
 			&Node::on_ota_update_verify_resp, &Node::on_ota_update_fail, self->ota_client_.opts);
 		if (s != Status::Ok) {
 			const RequestFailureContext fctx{ self->ota_client_.dest,
-				                                types::ApplicationService::ota(),
-				                                types::TransactionId(0u),
-				                                self->ota_client_.user_ctx };
+				                              types::ApplicationService::ota(),
+				                              types::TransactionId(0u),
+				                              self->ota_client_.user_ctx };
 			self->finish_ota_update_fail(types::NackReason::no_resources(), fctx);
 		}
 	}
@@ -2807,7 +2804,7 @@ namespace licom {
 		}
 		if (fail_cb != nullptr) {
 			RequestFailureContext ctx{ dest, types::ApplicationService(srv),
-				                         types::TransactionId(tx_id), fail_ctx };
+				                       types::TransactionId(tx_id), fail_ctx };
 			fail_cb(reason, ctx);
 		}
 	}
@@ -3092,8 +3089,14 @@ namespace licom {
 			view.security.key_id, helpers::Span<std::uint8_t>(scratch.data(), scratch.size()),
 			key_len, &meta);
 		scratch.fill(0u);
-		if (key_status != Status::Ok ||
-		    !meta.allows(view.header.sender, suite, /*allow_tx=*/false)) {
+		const state::PeerEntry* peer =
+			view.header.sender.is_broadcast() ? nullptr : state_.peers.find(view.header.sender);
+		const interfaces::KeyPeerContext peer_ctx{
+			view.header.sender,
+			peer != nullptr ? peer->hw_id : types::HardwareId{},
+			peer != nullptr ? peer->caps.tag : std::uint8_t{ 0u },
+		};
+		if (key_status != Status::Ok || !meta.allows(peer_ctx, suite, /*for_tx=*/false)) {
 			return Status::Security;
 		}
 
@@ -3409,14 +3412,21 @@ namespace licom {
 		if (crypto_ == nullptr || !crypto_->supports(suite) || key_store_ == nullptr) {
 			return false;
 		}
+
+		const interfaces::KeyPeerContext peer_ctx{
+			dest_id,
+			peer != nullptr ? peer->hw_id : types::HardwareId{},
+			peer != nullptr ? peer->caps.tag : std::uint8_t{ 0u },
+		};
+
 		if (key_id_override.has_value()) {
-			if (override_meta == nullptr || !override_meta->allows(dest_id, suite, true)) {
+			if (override_meta == nullptr || !override_meta->allows(peer_ctx, suite, true)) {
 				return false;
 			}
 			out_key_id = *key_id_override;
 			return true;
 		}
-		return key_store_->select_tx_key(dest_id, suite, out_key_id) == Status::Ok;
+		return key_store_->select_tx_key(peer_ctx, suite, out_key_id) == Status::Ok;
 	}
 
 	Status Node::prepare_tx_security(types::NodeId dest_id,

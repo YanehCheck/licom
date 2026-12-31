@@ -514,10 +514,14 @@ TEST_F(NodeRpc, SlowEndpointSendsSeparateAckBeforeResponse) {
 	ASSERT_EQ((client.rpc<on_add_ok>(server_id, EndpointId(8u), std::int32_t{ 20 },
 	                                      std::int32_t{ 22 })),
 	          Status::Ok);
-	ASSERT_EQ(server.poll(), Status::Ok);
+	for (int i = 0; i < 8; ++i) {
+		ASSERT_EQ(server.poll(), Status::Ok);
+	}
 	EXPECT_EQ(tr_cli.pending_rx(), 2u); // standalone ACK + separate RESPONSE
 
-	ASSERT_EQ(client.poll(), Status::Ok);
+	for (int i = 0; i < 8; ++i) {
+		ASSERT_EQ(client.poll(), Status::Ok);
+	}
 	EXPECT_TRUE(g_cap.got_ok);
 	EXPECT_FALSE(g_cap.got_app_err);
 	EXPECT_FALSE(g_cap.got_net_err);
@@ -535,10 +539,14 @@ TEST_F(NodeRpc, SlowCtxEndpointSendsSeparateAckAndEchoesAuxData) {
 	opts.aux_data = as_bytes(aux);
 
 	ASSERT_EQ((client.rpc_opts<on_aux_ok>(server_id, EndpointId(9u), opts)), Status::Ok);
-	ASSERT_EQ(server.poll(), Status::Ok);
+	for (int i = 0; i < 8; ++i) {
+		ASSERT_EQ(server.poll(), Status::Ok);
+	}
 	EXPECT_EQ(tr_cli.pending_rx(), 2u); // standalone ACK + separate RESPONSE
 
-	ASSERT_EQ(client.poll(), Status::Ok);
+	for (int i = 0; i < 8; ++i) {
+		ASSERT_EQ(client.poll(), Status::Ok);
+	}
 	EXPECT_TRUE(g_cap.got_ok);
 	EXPECT_FALSE(g_cap.got_app_err);
 	EXPECT_FALSE(g_cap.got_net_err);
@@ -667,10 +675,9 @@ TEST_F(NodeRpc, ConcurrentInFlightRpcsRouteToCorrectCallbacks) {
 	                                            std::int32_t{ 23 })),
 	          Status::Ok);
 
-	poll_both();
-	ASSERT_EQ(server.poll(), Status::Ok);
-	while (tr_cli.pending_rx() > 0u) {
+	for (int i = 0; i < 8; ++i) {
 		ASSERT_EQ(client.poll(), Status::Ok);
+		ASSERT_EQ(server.poll(), Status::Ok);
 	}
 
 	EXPECT_TRUE(g_conc.got_add);
@@ -925,7 +932,8 @@ TEST_F(NodeRpc, IntrospectThirtyThreeUncappedAndPaginated) {
 
 // ---- Cross-feature sanity: RPC + Security + Timing ----
 
-#if LICOM_ENABLE_SECURITY && LICOM_ENABLE_SUITE_AES128_GCM_AEAD
+#if LICOM_ENABLE_SECURITY && LICOM_ENABLE_SUITE_AES128_GCM_AEAD && LICOM_ENABLE_TIMING &&          \
+	LICOM_INCLUDE_DEFAULT_STATIC_KEYSTORE
 TEST_F(NodeRpc, SecuredRpcOverAes128GcmRoundTrip) {
 	constexpr std::array<std::uint8_t, 16u> kKey{
 		0x01u, 0x02u, 0x03u, 0x04u, 0x05u, 0x06u, 0x07u, 0x08u,
@@ -935,8 +943,8 @@ TEST_F(NodeRpc, SecuredRpcOverAes128GcmRoundTrip) {
 
 	security::StaticKeyStore keys_srv;
 	security::StaticKeyStore keys_cli;
-	ASSERT_EQ(keys_srv.add_key(1u, as_bytes(kKey)), Status::Ok);
-	ASSERT_EQ(keys_cli.add_key(1u, as_bytes(kKey)), Status::Ok);
+	LICOM_DEFINE_KEYS(keys_srv, LICOM_DEFINE_KEY(1u, kKey));
+	LICOM_DEFINE_KEYS(keys_cli, LICOM_DEFINE_KEY(1u, kKey));
 
 #if defined(LICOM_TEST_WITH_MBEDTLS) && LICOM_TEST_WITH_MBEDTLS
 	backends::MbedTlsCryptoBackend crypto_srv(keys_srv);
@@ -986,6 +994,6 @@ TEST_F(NodeRpc, SecuredRpcOverAes128GcmRoundTrip) {
 	EXPECT_EQ(g_cap.peer, server_id);
 	EXPECT_EQ(g_cap.srv, ApplicationService::rpc());
 }
-#endif
+#endif // LICOM_ENABLE_SECURITY && LICOM_ENABLE_SUITE_AES128_GCM_AEAD && LICOM_ENABLE_TIMING && LICOM_INCLUDE_DEFAULT_STATIC_KEYSTORE
 
 #endif // LICOM_ENABLE_RPC

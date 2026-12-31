@@ -1,3 +1,5 @@
+#if LICOM_ENABLE_SECURITY && LICOM_INCLUDE_DEFAULT_STATIC_KEYSTORE
+
 #include "licom/security/key_store.hpp"
 
 #include <cstring>
@@ -10,8 +12,14 @@ namespace licom::security {
 			return Status::BadValue;
 		}
 
+		for (const auto& entry : static_keys_) {
+			if (entry.key_id == key_id) {
+				return Status::AlreadyExists;
+			}
+		}
+
 		Entry* free_slot = nullptr;
-		for (auto& entry : entries_) {
+		for (auto& entry : dynamic_keys_) {
 			if (entry.occupied) {
 				if (entry.key_id == key_id) {
 					return Status::AlreadyExists;
@@ -36,7 +44,7 @@ namespace licom::security {
 	}
 
 	Status StaticKeyStore::remove_key(std::uint8_t key_id) {
-		for (auto& entry : entries_) {
+		for (auto& entry : dynamic_keys_) {
 			if (entry.occupied && entry.key_id == key_id) {
 				entry.key.fill(0u);
 				entry.key_len = 0u;
@@ -50,7 +58,8 @@ namespace licom::security {
 	}
 
 	void StaticKeyStore::clear() {
-		for (auto& entry : entries_) {
+		static_keys_ = {};
+		for (auto& entry : dynamic_keys_) {
 			entry.key.fill(0u);
 			entry.key_len = 0u;
 			entry.key_id = 0u;
@@ -60,8 +69,8 @@ namespace licom::security {
 	}
 
 	std::size_t StaticKeyStore::count() const {
-		std::size_t n = 0u;
-		for (const auto& entry : entries_) {
+		std::size_t n = static_keys_.size();
+		for (const auto& entry : dynamic_keys_) {
 			if (entry.occupied) {
 				++n;
 			}
@@ -70,9 +79,24 @@ namespace licom::security {
 	}
 
 	Status StaticKeyStore::find_key(std::uint8_t key_id, helpers::Span<std::uint8_t> key_out,
-	                                std::size_t& out_len,
-	                                interfaces::KeyMetadata* out_meta) const {
-		for (const auto& entry : entries_) {
+	                                std::size_t& out_len, interfaces::KeyMetadata* out_meta) const {
+		for (const auto& entry : static_keys_) {
+			if (entry.key_id != key_id) {
+				continue;
+			}
+			const std::size_t len = entry.key_len;
+			if (key_out.size() < len) {
+				return Status::BufferFull;
+			}
+			std::memcpy(key_out.data(), entry.key.data(), len);
+			out_len = len;
+			if (out_meta != nullptr) {
+				*out_meta = entry.meta;
+			}
+			return Status::Ok;
+		}
+
+		for (const auto& entry : dynamic_keys_) {
 			if (!entry.occupied || entry.key_id != key_id) {
 				continue;
 			}
@@ -92,25 +116,50 @@ namespace licom::security {
 
 	Status StaticKeyStore::select_tx_key(types::NodeId dest, types::SecuritySuite suite,
 	                                     std::uint8_t& out_key_id) const {
-		bool found_shared = false;
-		std::uint8_t shared_id = 0u;
+		return select_tx_key(interfaces::KeyPeerContext{ dest, {}, 0u }, suite, out_key_id);
+	}
 
-		for (const auto& entry : entries_) {
-			if (!entry.occupied || !entry.meta.allows(dest, suite, true)) {
+	Status StaticKeyStore::select_tx_key(const interfaces::KeyPeerContext& peer,
+	                                     types::SecuritySuite suite,
+	                                     std::uint8_t& out_key_id) const {
+		bool found = false;
+		std::uint8_t best_specificity = 0u;
+		std::uint8_t best_key_id = 0u;
+
+		for (const auto& entry : static_keys_) {
+			if (!entry.meta.allows(peer, suite, true)) {
 				continue;
 			}
-			if (dest.is_unicast() && entry.meta.peer_id == dest) {
-				out_key_id = entry.key_id;
-				return Status::Ok;
-			}
-			if (!found_shared) {
-				found_shared = true;
-				shared_id = entry.key_id;
+			const std::uint8_t spec = entry.meta.specificity();
+			if (!found || spec > best_specificity) {
+				found = true;
+				best_specificity = spec;
+				best_key_id = entry.key_id;
+				if (spec == 3u) {
+					out_key_id = best_key_id;
+					return Status::Ok;
+				}
 			}
 		}
 
-		if (found_shared) {
-			out_key_id = shared_id;
+		for (const auto& entry : dynamic_keys_) {
+			if (!entry.occupied || !entry.meta.allows(peer, suite, true)) {
+				continue;
+			}
+			const std::uint8_t spec = entry.meta.specificity();
+			if (!found || spec > best_specificity) {
+				found = true;
+				best_specificity = spec;
+				best_key_id = entry.key_id;
+				if (spec == 3u) {
+					// hw_id is the highest possible specificity.
+					break;
+				}
+			}
+		}
+
+		if (found) {
+			out_key_id = best_key_id;
 			return Status::Ok;
 		}
 		return Status::NotFound;
@@ -118,3 +167,4 @@ namespace licom::security {
 
 } // namespace licom::security
 
+#endif // LICOM_ENABLE_SECURITY && LICOM_INCLUDE_DEFAULT_STATIC_KEYSTORE

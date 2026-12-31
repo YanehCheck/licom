@@ -141,8 +141,9 @@ TEST(Rpc, VoidCall) {
 	ResponseOptions reply_opts{};
 	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
 
-	EXPECT_EQ(rpc_thunk<&fn_void>(ctx, Span<const std::uint8_t>{},
-	                              Span<std::uint8_t>(resp_buf.data(), resp_buf.size()), resp_len),
+	EXPECT_EQ(rpc_thunk<&fn_void>(Span<const std::uint8_t>{},
+	                              Span<std::uint8_t>(resp_buf.data(), resp_buf.size()), resp_len,
+	                              ctx),
 	          ResponseStatus::ok());
 	EXPECT_EQ(resp_len, 0u);
 }
@@ -161,9 +162,9 @@ TEST(Rpc, BoolType) {
 		aw.put<bool>(in);
 		ASSERT_TRUE(aw.ok());
 
-		EXPECT_EQ(rpc_thunk<&fn_bool>(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+		EXPECT_EQ(rpc_thunk<&fn_bool>(Span<const std::uint8_t>(req_buf.data(), w.size()),
 		                              Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-		                              resp_len),
+		                              resp_len, ctx),
 		          ResponseStatus::ok());
 
 		ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -189,8 +190,8 @@ TEST(Rpc, IntegerTypes) {
 		aw.put<T>(val);
 		ASSERT_TRUE(aw.ok());
 
-		EXPECT_EQ(thunk(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
-		                Span<std::uint8_t>(resp_buf.data(), resp_buf.size()), resp_len),
+		EXPECT_EQ(thunk(Span<const std::uint8_t>(req_buf.data(), w.size()),
+		                Span<std::uint8_t>(resp_buf.data(), resp_buf.size()), resp_len, ctx),
 		          ResponseStatus::ok());
 
 		ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -233,9 +234,9 @@ TEST(Rpc, FloatingPointTypes) {
 		aw.put<Half>(in);
 		ASSERT_TRUE(aw.ok());
 
-		EXPECT_EQ(rpc_thunk<&fn_half>(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+		EXPECT_EQ(rpc_thunk<&fn_half>(Span<const std::uint8_t>(req_buf.data(), w.size()),
 		                              Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-		                              resp_len),
+		                              resp_len, ctx),
 		          ResponseStatus::ok());
 
 		ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -251,9 +252,9 @@ TEST(Rpc, FloatingPointTypes) {
 		aw.put<float>(-3.25f);
 		ASSERT_TRUE(aw.ok());
 
-		EXPECT_EQ(rpc_thunk<&fn_f32>(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+		EXPECT_EQ(rpc_thunk<&fn_f32>(Span<const std::uint8_t>(req_buf.data(), w.size()),
 		                             Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-		                             resp_len),
+		                             resp_len, ctx),
 		          ResponseStatus::ok());
 
 		ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -269,9 +270,9 @@ TEST(Rpc, FloatingPointTypes) {
 		aw.put<double>(3.141592653589793);
 		ASSERT_TRUE(aw.ok());
 
-		EXPECT_EQ(rpc_thunk<&fn_f64>(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+		EXPECT_EQ(rpc_thunk<&fn_f64>(Span<const std::uint8_t>(req_buf.data(), w.size()),
 		                             Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-		                             resp_len),
+		                             resp_len, ctx),
 		          ResponseStatus::ok());
 
 		ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -296,9 +297,9 @@ TEST(Rpc, StringNonEmptyAndEmpty) {
 		aw.put_str(in);
 		ASSERT_TRUE(aw.ok());
 
-		EXPECT_EQ(rpc_thunk<&fn_str>(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+		EXPECT_EQ(rpc_thunk<&fn_str>(Span<const std::uint8_t>(req_buf.data(), w.size()),
 		                             Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-		                             resp_len),
+		                             resp_len, ctx),
 		          ResponseStatus::ok());
 
 		ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -323,9 +324,9 @@ TEST(Rpc, BytesNonEmptyAndEmpty) {
 		aw.put_bytes(Span<const std::uint8_t>{});
 		ASSERT_TRUE(aw.ok());
 
-		EXPECT_EQ(rpc_thunk<&fn_bytes>(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+		EXPECT_EQ(rpc_thunk<&fn_bytes>(Span<const std::uint8_t>(req_buf.data(), w.size()),
 		                               Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-		                               resp_len),
+		                               resp_len, ctx),
 		          ResponseStatus::ok());
 
 		ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -342,9 +343,9 @@ TEST(Rpc, BytesNonEmptyAndEmpty) {
 		aw.put_bytes(Span<const std::uint8_t>(raw.data(), raw.size()));
 		ASSERT_TRUE(aw.ok());
 
-		EXPECT_EQ(rpc_thunk<&fn_bytes>(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+		EXPECT_EQ(rpc_thunk<&fn_bytes>(Span<const std::uint8_t>(req_buf.data(), w.size()),
 		                               Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-		                               resp_len),
+		                               resp_len, ctx),
 		          ResponseStatus::ok());
 
 		ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -372,9 +373,9 @@ TEST(Rpc, ArrayArgAndReturnNonEmptyAndEmpty) {
 		aw.put_array(Span<const std::uint16_t>{});
 		ASSERT_TRUE(aw.ok());
 
-		EXPECT_EQ(rpc_thunk<&fn_array_sum>(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+		EXPECT_EQ(rpc_thunk<&fn_array_sum>(Span<const std::uint8_t>(req_buf.data(), w.size()),
 		                                   Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-		                                   resp_len),
+		                                   resp_len, ctx),
 		          ResponseStatus::ok());
 
 		ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -391,9 +392,9 @@ TEST(Rpc, ArrayArgAndReturnNonEmptyAndEmpty) {
 		aw.put_array(Span<const std::uint16_t>(elems.data(), elems.size()));
 		ASSERT_TRUE(aw.ok());
 
-		EXPECT_EQ(rpc_thunk<&fn_array_sum>(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+		EXPECT_EQ(rpc_thunk<&fn_array_sum>(Span<const std::uint8_t>(req_buf.data(), w.size()),
 		                                   Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-		                                   resp_len),
+		                                   resp_len, ctx),
 		          ResponseStatus::ok());
 
 		ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -404,9 +405,8 @@ TEST(Rpc, ArrayArgAndReturnNonEmptyAndEmpty) {
 	}
 
 	{
-		EXPECT_EQ(rpc_thunk<&fn_array_ret_empty>(
-					  ctx, Span<const std::uint8_t>{},
-					  Span<std::uint8_t>(resp_buf.data(), resp_buf.size()), resp_len),
+		EXPECT_EQ(rpc_thunk<&fn_array_ret_empty>(Span<const std::uint8_t>{},
+					  Span<std::uint8_t>(resp_buf.data(), resp_buf.size()), resp_len, ctx),
 		          ResponseStatus::ok());
 
 		ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -418,9 +418,9 @@ TEST(Rpc, ArrayArgAndReturnNonEmptyAndEmpty) {
 	}
 
 	{
-		EXPECT_EQ(rpc_thunk<&fn_array_ret>(ctx, Span<const std::uint8_t>{},
+		EXPECT_EQ(rpc_thunk<&fn_array_ret>(Span<const std::uint8_t>{},
 		                                   Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-		                                   resp_len),
+		                                   resp_len, ctx),
 		          ResponseStatus::ok());
 
 		ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -448,9 +448,9 @@ TEST(Rpc, TupleReturn) {
 	aw.put<std::uint8_t>(4u);
 	ASSERT_TRUE(aw.ok());
 
-	EXPECT_EQ(rpc_thunk<&fn_tuple_ret>(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+	EXPECT_EQ(rpc_thunk<&fn_tuple_ret>(Span<const std::uint8_t>(req_buf.data(), w.size()),
 	                                   Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-	                                   resp_len),
+	                                   resp_len, ctx),
 	          ResponseStatus::ok());
 
 	ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -477,9 +477,9 @@ TEST(Rpc, ContextAwareHandlerAndDescriptor) {
 	aw.put<std::int32_t>(7);
 	ASSERT_TRUE(aw.ok());
 
-	ASSERT_EQ(rpc_thunk<&fn_with_ctx>(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+	ASSERT_EQ(rpc_thunk<&fn_with_ctx>(Span<const std::uint8_t>(req_buf.data(), w.size()),
 	                                  Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-	                                  resp_len),
+	                                  resp_len, ctx),
 	          ResponseStatus::ok());
 	EXPECT_EQ(reply_opts.prio.raw(), 7u);
 
@@ -489,7 +489,7 @@ TEST(Rpc, ContextAwareHandlerAndDescriptor) {
 	EXPECT_EQ(out, 112);
 	EXPECT_TRUE(r.at_end());
 
-	constexpr RpcDescriptor desc = make_rpc_descriptor<&fn_with_ctx>(42u, "fn_with_ctx");
+	RpcDescriptor desc = make_rpc_descriptor<&fn_with_ctx>(42u, "fn_with_ctx");
 	EXPECT_EQ(desc.argc, 1u);
 	ASSERT_EQ(desc.arg_spec.size(), 1u);
 	EXPECT_EQ(desc.arg_spec[0], Type::i32().raw());
@@ -503,8 +503,8 @@ TEST(Rpc, RejectsMalformedSimpleArgs) {
 	ResponseOptions reply_opts{};
 	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, nullptr };
 
-	EXPECT_EQ(rpc_thunk<&fn_void>(ctx, Span<const std::uint8_t>(req_buf.data(), 1u),
-	                              Span<std::uint8_t>(resp_buf.data(), resp_buf.size()), resp_len),
+	EXPECT_EQ(rpc_thunk<&fn_void>(Span<const std::uint8_t>(req_buf.data(), 1u),
+	                              Span<std::uint8_t>(resp_buf.data(), resp_buf.size()), resp_len, ctx),
 	          ResponseStatus::bad_args());
 	EXPECT_EQ(resp_len, 0u);
 }
@@ -523,18 +523,18 @@ TEST(Rpc, RejectsWrongArgTypeOrTooFewArgs) {
 		aw.put<std::uint8_t>(42u);
 		ASSERT_TRUE(aw.ok());
 
-		EXPECT_EQ(rpc_thunk<&fn_i32>(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+		EXPECT_EQ(rpc_thunk<&fn_i32>(Span<const std::uint8_t>(req_buf.data(), w.size()),
 		                             Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-		                             resp_len),
+		                             resp_len, ctx),
 		          ResponseStatus::bad_args());
 		EXPECT_EQ(resp_len, 0u);
 	}
 
 	{
 		resp_len = 123u;
-		EXPECT_EQ(rpc_thunk<&fn_i32>(ctx, Span<const std::uint8_t>{},
+		EXPECT_EQ(rpc_thunk<&fn_i32>(Span<const std::uint8_t>{},
 		                             Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-		                             resp_len),
+		                             resp_len, ctx),
 		          ResponseStatus::bad_args());
 		EXPECT_EQ(resp_len, 0u);
 	}
@@ -554,8 +554,8 @@ TEST(Rpc, RejectsTrailingExtraArg) {
 	aw.put<std::int32_t>(2);
 	ASSERT_TRUE(aw.ok());
 
-	EXPECT_EQ(rpc_thunk<&fn_i32>(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
-	                             Span<std::uint8_t>(resp_buf.data(), resp_buf.size()), resp_len),
+	EXPECT_EQ(rpc_thunk<&fn_i32>(Span<const std::uint8_t>(req_buf.data(), w.size()),
+	                             Span<std::uint8_t>(resp_buf.data(), resp_buf.size()), resp_len, ctx),
 	          ResponseStatus::bad_args());
 	EXPECT_EQ(resp_len, 0u);
 }
@@ -573,8 +573,8 @@ TEST(Rpc, OutputBufferTooSmall) {
 	aw.put<std::int32_t>(1);
 	ASSERT_TRUE(aw.ok());
 
-	EXPECT_EQ(rpc_thunk<&fn_i32>(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
-	                             Span<std::uint8_t>(tiny_resp.data(), tiny_resp.size()), resp_len),
+	EXPECT_EQ(rpc_thunk<&fn_i32>(Span<const std::uint8_t>(req_buf.data(), w.size()),
+	                             Span<std::uint8_t>(tiny_resp.data(), tiny_resp.size()), resp_len, ctx),
 	          ResponseStatus::error());
 	EXPECT_EQ(resp_len, 0u);
 }
@@ -589,9 +589,9 @@ TEST(Rpc, IntrospectEmptyTable) {
 	ResponseOptions reply_opts{};
 	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, user_ctx };
 
-	ASSERT_EQ(rpc_introspect_handler(ctx, Span<const std::uint8_t>{},
+	ASSERT_EQ(rpc_introspect_handler(Span<const std::uint8_t>{},
 	                                 Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-	                                 resp_len),
+	                                 resp_len, ctx),
 	          ResponseStatus::ok());
 
 	ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -605,7 +605,7 @@ TEST(Rpc, IntrospectEmptyTable) {
 }
 
 TEST(Rpc, IntrospectSingleFunction) {
-	static constexpr std::array<RpcDescriptor, 1u> kDescs{
+	static std::array<RpcDescriptor, 1u> kDescs{
 		make_rpc_descriptor<&fn_void>(10u, "fn_void"),
 	};
 	static const Span<const RpcDescriptor> kDescSpan(kDescs.data(), kDescs.size());
@@ -617,9 +617,9 @@ TEST(Rpc, IntrospectSingleFunction) {
 	ResponseOptions reply_opts{};
 	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, user_ctx };
 
-	ASSERT_EQ(rpc_introspect_handler(ctx, Span<const std::uint8_t>{},
+	ASSERT_EQ(rpc_introspect_handler(Span<const std::uint8_t>{},
 	                                 Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-	                                 resp_len),
+	                                 resp_len, ctx),
 	          ResponseStatus::ok());
 
 	ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -653,7 +653,7 @@ TEST(Rpc, IntrospectSingleFunction) {
 }
 
 TEST(Rpc, IntrospectMultipleFunctionsAndDifferentSpecs) {
-	static constexpr std::array<RpcDescriptor, 3u> kDescs{
+	static std::array<RpcDescriptor, 3u> kDescs{
 		make_rpc_descriptor<&fn_str>(1u, "fn_str"),
 		make_rpc_descriptor<&fn_tuple_ret>(2u, "fn_tuple_ret"),
 		make_rpc_descriptor<&fn_array_sum>(3u, "fn_array_sum"),
@@ -667,9 +667,9 @@ TEST(Rpc, IntrospectMultipleFunctionsAndDifferentSpecs) {
 	ResponseOptions reply_opts{};
 	const RequestRxContext ctx{ NodeId(1u), mods, reply_opts, user_ctx };
 
-	ASSERT_EQ(rpc_introspect_handler(ctx, Span<const std::uint8_t>{},
+	ASSERT_EQ(rpc_introspect_handler(Span<const std::uint8_t>{},
 	                                 Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-	                                 resp_len),
+	                                 resp_len, ctx),
 	          ResponseStatus::ok());
 
 	ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -732,7 +732,7 @@ TEST(Rpc, IntrospectMultipleFunctionsAndDifferentSpecs) {
 }
 
 TEST(Rpc, IntrospectPaginationAndArgs) {
-	static constexpr std::array<RpcDescriptor, 3u> kDescs{
+	static std::array<RpcDescriptor, 3u> kDescs{
 		make_rpc_descriptor<&fn_void>(1u, "a"),
 		make_rpc_descriptor<&fn_i32>(2u, "b"),
 		make_rpc_descriptor<&fn_bool>(3u, "c"),
@@ -753,9 +753,9 @@ TEST(Rpc, IntrospectPaginationAndArgs) {
 		aw.put<std::uint16_t>(1u);
 		ASSERT_TRUE(aw.ok());
 
-		ASSERT_EQ(rpc_introspect_handler(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+		ASSERT_EQ(rpc_introspect_handler(Span<const std::uint8_t>(req_buf.data(), w.size()),
 		                                 Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-		                                 resp_len),
+		                                 resp_len, ctx),
 		          ResponseStatus::ok());
 
 		ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -778,9 +778,9 @@ TEST(Rpc, IntrospectPaginationAndArgs) {
 		aw.put<std::uint16_t>(1u);
 		ASSERT_TRUE(aw.ok());
 
-		ASSERT_EQ(rpc_introspect_handler(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+		ASSERT_EQ(rpc_introspect_handler(Span<const std::uint8_t>(req_buf.data(), w.size()),
 		                                 Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-		                                 resp_len),
+		                                 resp_len, ctx),
 		          ResponseStatus::ok());
 
 		ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -802,9 +802,9 @@ TEST(Rpc, IntrospectPaginationAndArgs) {
 		aw.put<std::uint16_t>(10u);
 		ASSERT_TRUE(aw.ok());
 
-		ASSERT_EQ(rpc_introspect_handler(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+		ASSERT_EQ(rpc_introspect_handler(Span<const std::uint8_t>(req_buf.data(), w.size()),
 		                                 Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-		                                 resp_len),
+		                                 resp_len, ctx),
 		          ResponseStatus::ok());
 
 		ArgsReader r(Span<const std::uint8_t>(resp_buf.data(), resp_len));
@@ -823,9 +823,9 @@ TEST(Rpc, IntrospectPaginationAndArgs) {
 		aw.put<std::uint8_t>(0u);
 		ASSERT_TRUE(aw.ok());
 
-		EXPECT_EQ(rpc_introspect_handler(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+		EXPECT_EQ(rpc_introspect_handler(Span<const std::uint8_t>(req_buf.data(), w.size()),
 		                                 Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-		                                 resp_len),
+		                                 resp_len, ctx),
 		          ResponseStatus::bad_args());
 		EXPECT_EQ(resp_len, 0u);
 	}
@@ -838,16 +838,16 @@ TEST(Rpc, IntrospectPaginationAndArgs) {
 		aw.put<std::uint16_t>(2u);
 		ASSERT_TRUE(aw.ok());
 
-		EXPECT_EQ(rpc_introspect_handler(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+		EXPECT_EQ(rpc_introspect_handler(Span<const std::uint8_t>(req_buf.data(), w.size()),
 		                                 Span<std::uint8_t>(resp_buf.data(), resp_buf.size()),
-		                                 resp_len),
+		                                 resp_len, ctx),
 		          ResponseStatus::bad_args());
 		EXPECT_EQ(resp_len, 0u);
 	}
 }
 
 TEST(Rpc, IntrospectForcedPaginationByMsgSize) {
-	static constexpr std::array<RpcDescriptor, 3u> kDescs{
+	static std::array<RpcDescriptor, 3u> kDescs{
 		make_rpc_descriptor<&fn_void>(1u, "first_fn"),
 		make_rpc_descriptor<&fn_i32>(2u, "second_fn"),
 		make_rpc_descriptor<&fn_bool>(3u, "third_fn"),
@@ -871,9 +871,9 @@ TEST(Rpc, IntrospectForcedPaginationByMsgSize) {
 		aw.put<std::uint16_t>(offset);
 		ASSERT_TRUE(aw.ok());
 
-		ASSERT_EQ(rpc_introspect_handler(ctx, Span<const std::uint8_t>(req_buf.data(), w.size()),
+		ASSERT_EQ(rpc_introspect_handler(Span<const std::uint8_t>(req_buf.data(), w.size()),
 		                                 Span<std::uint8_t>(small_resp.data(), small_resp.size()),
-		                                 resp_len),
+		                                 resp_len, ctx),
 		          ResponseStatus::ok());
 
 		ArgsReader r(Span<const std::uint8_t>(small_resp.data(), resp_len));

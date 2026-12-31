@@ -1,3 +1,6 @@
+#if LICOM_ENABLE_RPC || LICOM_ENABLE_PARAM || LICOM_ENABLE_DIAG || LICOM_ENABLE_LEASE ||           \
+	LICOM_ENABLE_OTA
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -74,3 +77,6 @@ TEST(SimpleArgsRoundtrip, ValidateMatchesNextLoop) {
 	}
 	EXPECT_EQ(values, 3u);
 }
+
+#endif // LICOM_ENABLE_RPC || LICOM_ENABLE_PARAM || LICOM_ENABLE_DIAG || LICOM_ENABLE_LEASE ||
+       // LICOM_ENABLE_OTA

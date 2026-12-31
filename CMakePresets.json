@@ -7,10 +7,60 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/out/build/${presetName}"
     },
+    {
+      "name": "profile-desktop",
+      "hidden": true,
+      "cacheVariables": {
+        "LICOM_ENABLE_KEY_PERMISSIONS": "ON",
+        "LICOM_ENABLE_SUITE_CHACHA20_POLY1305_AUTH_ONLY": "ON",
+        "LICOM_ENABLE_SUITE_AES128_GMAC_AUTH_ONLY": "ON",
+        "LICOM_ENABLE_SUITE_CHACHA20_POLY1305_AEAD": "ON",
+        "LICOM_ENABLE_SUBSCRIBER_TRACKING": "ON",
+        "LICOM_MAX_PEERS": "64",
+        "LICOM_MAX_SUBSCRIBERS": "32",
+        "LICOM_MAX_SUBSCRIPTIONS": "32",
+        "LICOM_MAX_PUB_TOPICS": "32",
+        "LICOM_MAX_INFLIGHT": "32",
+        "LICOM_MAX_REQUESTS": "32",
+        "LICOM_MAX_SERVER_CONCURRENCY": "16",
+        "LICOM_MAX_UPDATE_DEADLINES": "32",
+        "LICOM_MAX_STATIC_KEYSTORE_DYNAMIC_SECURITY_KEYS": "8",
+        "LICOM_PRIORITY_LEVELS": "8",
+        "LICOM_RX_QUEUE_SLOTS": "32",
+        "LICOM_RX_REALTIME_RESERVED": "4",
+        "LICOM_RX_INGEST_LIMIT": "32",
+        "LICOM_RX_DISPATCH_BUDGET": "0"
+      }
+    },
+    {
+      "name": "profile-esp32",
+      "hidden": true,
+      "cacheVariables": {
+        "LICOM_ENABLE_KEY_PERMISSIONS": "ON",
+        "LICOM_ENABLE_SUITE_CHACHA20_POLY1305_AUTH_ONLY": "OFF",
+        "LICOM_ENABLE_SUITE_AES128_GMAC_AUTH_ONLY": "OFF",
+        "LICOM_ENABLE_SUITE_CHACHA20_POLY1305_AEAD": "OFF",
+        "LICOM_ENABLE_SUBSCRIBER_TRACKING": "OFF",
+        "LICOM_MAX_PEERS": "16",
+        "LICOM_MAX_SUBSCRIBERS": "8",
+        "LICOM_MAX_SUBSCRIPTIONS": "8",
+        "LICOM_MAX_PUB_TOPICS": "8",
+        "LICOM_MAX_INFLIGHT": "8",
+        "LICOM_MAX_REQUESTS": "8",
+        "LICOM_MAX_SERVER_CONCURRENCY": "4",
+        "LICOM_MAX_UPDATE_DEADLINES": "8",
+        "LICOM_MAX_STATIC_KEYSTORE_DYNAMIC_SECURITY_KEYS": "0",
+        "LICOM_PRIORITY_LEVELS": "4",
+        "LICOM_RX_QUEUE_SLOTS": "8",
+        "LICOM_RX_REALTIME_RESERVED": "1",
+        "LICOM_RX_INGEST_LIMIT": "8",
+        "LICOM_RX_DISPATCH_BUDGET": "4"
+      }
+    },
 
     {
       "name": "win-msvc-debug",
-      "inherits": "base",
+      "inherits": [ "base", "profile-desktop" ],
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -28,7 +78,7 @@
     },
     {
       "name": "linux-gcc-debug",
-      "inherits": "base",
+      "inherits": [ "base", "profile-desktop" ],
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -43,7 +93,7 @@
     },
     {
       "name": "linux-clang-debug",
-      "inherits": "base",
+      "inherits": [ "base", "profile-desktop" ],
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -59,7 +109,7 @@
 
     {
       "name": "size-check",
-      "inherits": "base",
+      "inherits": [ "base", "profile-esp32" ],
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "MinSizeRel",
         "LICOM_BUILD_TESTS": "OFF"

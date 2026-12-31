@@ -461,7 +461,7 @@ namespace licom {
 			std::array<std::uint8_t, LICOM_MAX_MESSAGE> arg_buf{};
 			wire::Writer wire_out(arg_buf.data(), arg_buf.size());
 			simpleargs::ArgsWriter writer(wire_out);
-			const Status enc = services::encode_args(writer, args...);
+			const Status enc = services::detail::encode_args(writer, args...);
 			if (enc != Status::Ok) {
 				return enc;
 			}
@@ -469,7 +469,7 @@ namespace licom {
 				return Status::NoResources;
 			}
 			constexpr state::RequestFailureCallback on_fail =
-				services::pick_transport_handler<Second, Third>();
+				services::detail::pick_transport_handler<Second, Third>();
 			return send_request(types::ApplicationService::rpc(), dest_id, endpoint_id,
 			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
 			                    &services::rpc_response_thunk<OnOk, Second, Third>, on_fail, opts);
@@ -507,7 +507,7 @@ namespace licom {
 			}
 
 			constexpr state::RequestFailureCallback on_fail =
-				services::pick_transport_handler<Second, Third>();
+				services::detail::pick_transport_handler<Second, Third>();
 			return send_request(types::ApplicationService::rpc(), dest_id,
 			                    types::EndpointId(services::kRpcIntrospectionEndpointId),
 			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
@@ -561,7 +561,7 @@ namespace licom {
 		[[nodiscard]] Status param_read_opts(types::NodeId dest_id, types::EndpointId endpoint_id,
 		                                const RequestOptions& opts) {
 			constexpr state::RequestFailureCallback on_fail =
-				services::pick_transport_handler<Second, Third>();
+				services::detail::pick_transport_handler<Second, Third>();
 			return send_request(types::ApplicationService::parameters(), dest_id, endpoint_id,
 			                    helpers::Span<const std::uint8_t>{},
 			                    &services::param_response_thunk<OnOk, Second, Third>, on_fail,
@@ -612,12 +612,12 @@ namespace licom {
 			std::array<std::uint8_t, LICOM_MAX_MESSAGE> arg_buf{};
 			wire::Writer wire_out(arg_buf.data(), arg_buf.size());
 			simpleargs::ArgsWriter writer(wire_out);
-			services::encode_one(writer, value);
+			services::detail::encode_one(writer, value);
 			if (!writer.ok()) {
 				return Status::NoResources;
 			}
 			constexpr state::RequestFailureCallback on_fail =
-				services::pick_transport_handler<Second, Third>();
+				services::detail::pick_transport_handler<Second, Third>();
 			return send_request(types::ApplicationService::parameters(), dest_id, endpoint_id,
 			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
 			                    &services::param_response_thunk<OnOk, Second, Third>, on_fail,
@@ -659,7 +659,7 @@ namespace licom {
 			}
 
 			constexpr state::RequestFailureCallback on_fail =
-				services::pick_transport_handler<Second, Third>();
+				services::detail::pick_transport_handler<Second, Third>();
 			return send_request(types::ApplicationService::parameters(), dest_id,
 			                    types::EndpointId(services::kParamIntrospectionEndpointId),
 			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
@@ -718,7 +718,7 @@ namespace licom {
 		                               helpers::Span<const std::uint8_t> payload,
 		                               const RequestOptions& opts = {}) {
 			constexpr state::RequestFailureCallback on_fail =
-				services::pick_transport_handler<Second, Third>();
+				services::detail::pick_transport_handler<Second, Third>();
 			return send_request(types::ApplicationService::diagnostics(), dest_id,
 			                    types::EndpointId(services::kDiagEchoEndpointId), payload,
 			                    &services::diag_echo_thunk<OnOk, Second, Third>, on_fail, opts);
@@ -745,7 +745,7 @@ namespace licom {
 		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
 		[[nodiscard]] Status diag_status(types::NodeId dest_id, const RequestOptions& opts = {}) {
 			constexpr state::RequestFailureCallback on_fail =
-				services::pick_transport_handler<Second, Third>();
+				services::detail::pick_transport_handler<Second, Third>();
 			return send_request(types::ApplicationService::diagnostics(), dest_id,
 			                    types::EndpointId(services::kDiagStatusEndpointId),
 			                    helpers::Span<const std::uint8_t>{},
@@ -773,7 +773,7 @@ namespace licom {
 		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
 		[[nodiscard]] Status diag_counters(types::NodeId dest_id, const RequestOptions& opts = {}) {
 			constexpr state::RequestFailureCallback on_fail =
-				services::pick_transport_handler<Second, Third>();
+				services::detail::pick_transport_handler<Second, Third>();
 			return send_request(types::ApplicationService::diagnostics(), dest_id,
 			                    types::EndpointId(services::kDiagCountersEndpointId),
 			                    helpers::Span<const std::uint8_t>{},
@@ -801,7 +801,7 @@ namespace licom {
 		template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
 		[[nodiscard]] Status diag_version(types::NodeId dest_id, const RequestOptions& opts = {}) {
 			constexpr state::RequestFailureCallback on_fail =
-				services::pick_transport_handler<Second, Third>();
+				services::detail::pick_transport_handler<Second, Third>();
 			return send_request(types::ApplicationService::diagnostics(), dest_id,
 			                    types::EndpointId(services::kDiagVersionEndpointId),
 			                    helpers::Span<const std::uint8_t>{},
@@ -837,7 +837,7 @@ namespace licom {
 				return Status::NoResources;
 			}
 			constexpr state::RequestFailureCallback on_fail =
-				services::pick_transport_handler<Second, Third>();
+				services::detail::pick_transport_handler<Second, Third>();
 			return send_request(types::ApplicationService::diagnostics(), dest_id,
 			                    types::EndpointId(services::kDiagResetEndpointId),
 			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
@@ -888,7 +888,7 @@ namespace licom {
 				return Status::NoResources;
 			}
 			constexpr state::RequestFailureCallback on_fail =
-				services::pick_transport_handler<Second, Third>();
+				services::detail::pick_transport_handler<Second, Third>();
 			return send_request(types::ApplicationService::ota(), dest_id,
 			                    types::EndpointId(services::kOtaBeginEndpointId),
 			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
@@ -933,7 +933,7 @@ namespace licom {
 				return Status::NoResources;
 			}
 			constexpr state::RequestFailureCallback on_fail =
-				services::pick_transport_handler<Second, Third>();
+				services::detail::pick_transport_handler<Second, Third>();
 			return send_request(types::ApplicationService::ota(), dest_id,
 			                    types::EndpointId(services::kOtaChunkEndpointId),
 			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
@@ -970,7 +970,7 @@ namespace licom {
 				return Status::NoResources;
 			}
 			constexpr state::RequestFailureCallback on_fail =
-				services::pick_transport_handler<Second, Third>();
+				services::detail::pick_transport_handler<Second, Third>();
 			return send_request(types::ApplicationService::ota(), dest_id,
 			                    types::EndpointId(services::kOtaVerifyEndpointId),
 			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
@@ -1007,7 +1007,7 @@ namespace licom {
 				return Status::NoResources;
 			}
 			constexpr state::RequestFailureCallback on_fail =
-				services::pick_transport_handler<Second, Third>();
+				services::detail::pick_transport_handler<Second, Third>();
 			return send_request(types::ApplicationService::ota(), dest_id,
 			                    types::EndpointId(services::kOtaAbortEndpointId),
 			                    helpers::Span<const std::uint8_t>(arg_buf.data(), wire_out.size()),
@@ -1040,7 +1040,7 @@ namespace licom {
 		                                std::uint16_t requested_max_chunk = 0u,
 		                                RequestOptions opts = {}) {
 			constexpr state::RequestFailureCallback on_fail =
-				services::pick_transport_handler<Second, Third>();
+				services::detail::pick_transport_handler<Second, Third>();
 			return start_ota_update(dest_id, image, target_firmware_version, digest,
 			                        requested_max_chunk,
 			                        &services::ota_void_thunk<OnOk, Second, Third>, on_fail, opts);

@@ -4,8 +4,6 @@
 #include <limits>
 #include <type_traits>
 
-#if LICOM_ENABLE_SECURITY
-
 namespace licom::state {
 
 	/** @brief Result of checking a sequence number against a 32-entry sliding window. */
@@ -112,6 +110,4 @@ namespace licom::state {
 		std::uint32_t bitmap_ = 0u;
 	};
 
-} // namespace licom::core
-
-#endif // LICOM_ENABLE_SECURITY
+} // namespace licom::state

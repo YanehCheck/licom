@@ -49,6 +49,7 @@ namespace licom::state {
 		bool permanent = false; // true when ttl == 0xFFFF
 
 		types::NodeId id{};
+		types::HardwareId hw_id{};
 		LinkAddress addr{};
 		types::RestartEpoch epoch{};
 		types::Capabilities caps{};
@@ -75,7 +76,6 @@ namespace licom::state {
 
 	/**
 	 * @brief Fixed-capacity, allocation-free peer table scoped to a single link.
-	 * @details Evicts OBSERVER entries first when full.
 	 */
 	class PeerTable {
 	public:
@@ -122,9 +122,8 @@ namespace licom::state {
 		/**
 		 * @brief Inserts a new peer or updates an existing one from an ADVERTISEMENT.
 		 * @param ttl_ms Finite TTL in milliseconds, or 0xFFFFFFFF for permanent (ttl == 0xFFFF on
-		 * wire).
-		 * @return Pointer to the entry, or nullptr if the table is full and no OBSERVER can be
-		 * evicted.
+		 *        wire).
+		 * @return Pointer to the entry, or nullptr if the table is full.
 		 */
 		PeerEntry* upsert(types::NodeId id, const LinkAddress& addr, types::RestartEpoch epoch,
 		                  const types::Capabilities& caps, std::uint32_t ttl_ms,
@@ -144,6 +143,9 @@ namespace licom::state {
 				slot->epoch = epoch;
 			}
 
+			if (!hw_id.empty()) {
+				slot->hw_id = hw_id;
+			}
 			slot->addr = addr;
 			slot->caps = caps;
 			slot->permanent = permanent;
@@ -165,8 +167,7 @@ namespace licom::state {
 		 * @brief Expires all non-permanent entries whose TTL has elapsed at @p now_ms.
 		 * @return Number of expired entries removed.
 		 */
-		template <typename Fn>
-		std::size_t expire(std::uint32_t now_ms, Fn&& on_expired) {
+		template <typename Fn> std::size_t expire(std::uint32_t now_ms, Fn&& on_expired) {
 			std::size_t removed = 0u;
 			for (auto& entry : entries_) {
 				if (!entry.occupied || entry.permanent) {
@@ -203,19 +204,27 @@ namespace licom::state {
 			}
 		}
 
+		[[nodiscard]] auto begin() noexcept {
+			return entries_.begin();
+		}
+		[[nodiscard]] auto end() noexcept {
+			return entries_.end();
+		}
+		[[nodiscard]] auto begin() const noexcept {
+			return entries_.begin();
+		}
+		[[nodiscard]] auto end() const noexcept {
+			return entries_.end();
+		}
+
 	private:
 		PeerEntry* allocate_slot() {
-			PeerEntry* observer_victim = nullptr;
 			for (auto& entry : entries_) {
 				if (!entry.occupied) {
 					return &entry;
 				}
-				if (observer_victim == nullptr &&
-				    entry.caps.ntype == types::NodeType::Observer) {
-					observer_victim = &entry;
-				}
 			}
-			return observer_victim;
+			return nullptr;
 		}
 
 		std::array<PeerEntry, kCapacity> entries_{};

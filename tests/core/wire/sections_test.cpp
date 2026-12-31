@@ -269,7 +269,7 @@ TEST(AdvertisementSection, EncodeDecodeRoundTripWithPayload) {
 
 	Capabilities caps{};
 	caps.plvl = 3u;
-	caps.ntype = NodeType::Node;
+	caps.tag = 0u;
 	caps.sreq = SecurityPolicy::Authenticity;
 	caps.spref = SecuritySuite::aes128_gcm_aead();
 	caps.volatile_only = false;
@@ -278,7 +278,7 @@ TEST(AdvertisementSection, EncodeDecodeRoundTripWithPayload) {
 	caps.services = Service::Time | Service::Rpc;
 
 	AdvertisementSection in{};
-	in.ver = kProtocolVersionMajor;
+	in.ver = config::kProtocolVersionMajor;
 	in.ttl_in_seconds = true;
 	in.ttl = 500u;
 	in.capabilities = caps;
@@ -356,12 +356,12 @@ TEST(AdvertisementSection, TruncatedHeaderPayloadAndSmallBuffer) {
 TEST(AdvertisementSection, ExactByteLayoutForTtlAndCapabilities) {
 	Capabilities caps{};
 	caps.plvl = 1u;
-	caps.ntype = NodeType::Gateway;
 	caps.sreq = SecurityPolicy::None;
 	caps.spref = SecuritySuite{};
 	caps.volatile_only = false;
 	caps.suite_mask = 0x0000u;
 	caps.max_rx = 0u;
+	caps.tag = 0x02u;
 	caps.services = Service::None;
 
 	AdvertisementSection in{};
@@ -373,10 +373,10 @@ TEST(AdvertisementSection, ExactByteLayoutForTtlAndCapabilities) {
 	// Byte 0: 0x30 | (1 << 1) | 0 = 0x32
 	// Byte 1: length = 0x00
 	// Bytes 2..3: ttl = 0x34, 0x12
-	// Bytes 4..7 (word0): plvl=1 | (Gateway=2 << 2 = 8) = 9 -> 0x09, 0x00, 0x00, 0x00
-	// Bytes 8..11 (word1): 0x00, 0x00, 0x00, 0x00
+	// Bytes 4..7 (word0): plvl=1 -> 0x01, 0x00, 0x00, 0x00
+	// Bytes 8..11 (word1): max_rx=0, tag=0x02, services=0 -> 0x00, 0x00, 0x02, 0x00
 	const std::array<std::uint8_t, AdvertisementSection::kHeaderSize> expected = {
-		0x32u, 0x00u, 0x34u, 0x12u, 0x09u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u
+		0x32u, 0x00u, 0x34u, 0x12u, 0x01u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x02u, 0x00u
 	};
 
 	std::array<std::uint8_t, AdvertisementSection::kHeaderSize> encoded{};
@@ -397,10 +397,10 @@ TEST(AdvertisementSection, RoundTripWithFromConfigCapabilities) {
 	const std::uint8_t node_uid[4] = { 0xDEu, 0xADu, 0xBEu, 0xEFu };
 
 	AdvertisementSection in{};
-	in.ver = kProtocolVersionMajor;
+	in.ver = config::kProtocolVersionMajor;
 	in.ttl_in_seconds = true;
 	in.ttl = 60u;
-	in.capabilities = Capabilities::from_config(NodeType::Node);
+	in.capabilities = Capabilities::from_config();
 	in.payload = Span<const std::uint8_t>(node_uid, sizeof node_uid);
 
 	std::array<std::uint8_t, AdvertisementSection::kHeaderSize + sizeof node_uid> wire_buf{};
@@ -414,7 +414,7 @@ TEST(AdvertisementSection, RoundTripWithFromConfigCapabilities) {
 	EXPECT_EQ(out.ttl_in_seconds, in.ttl_in_seconds);
 	EXPECT_EQ(out.ttl, in.ttl);
 	EXPECT_EQ(out.capabilities, in.capabilities);
-	EXPECT_FALSE(out.capabilities.volatile_only);
+	EXPECT_EQ(out.capabilities.volatile_only, config::kVolatileStorage);
 	ASSERT_EQ(out.payload.size(), sizeof node_uid);
 	EXPECT_EQ(std::memcmp(out.payload.data(), node_uid, sizeof node_uid), 0);
 }

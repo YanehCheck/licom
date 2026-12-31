@@ -10,6 +10,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "licom/services/typed_client.hpp"
 #include "licom/helpers/span.hpp"
 #include "licom/rx_tx_context.hpp"
 #include "licom/simpleargs/reader.hpp"
@@ -76,9 +77,6 @@ namespace licom::services {
 		template <typename R, typename... Rest>
 		struct RpcFnTraits<R (&)(const RequestRxContext&, Rest...) noexcept>
 			: RpcFnTraits<R (*)(const RequestRxContext&, Rest...)> {};
-
-		template <typename T> struct IsSpan : std::false_type {};
-		template <typename T> struct IsSpan<helpers::Span<T>> : std::true_type {};
 
 		template <typename T> struct IsConstByteSpan : std::false_type {};
 		template <> struct IsConstByteSpan<helpers::Span<const std::uint8_t>> : std::true_type {};

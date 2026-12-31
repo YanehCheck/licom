@@ -339,8 +339,10 @@ TEST_F(NodeReqResp, TwoClientsSendToServerBothSucceed) {
 	ASSERT_EQ(server.advertise(60u), Status::Ok);
 	ASSERT_EQ(client.advertise(60u), Status::Ok);
 	ASSERT_EQ(client_b.advertise(60u), Status::Ok);
-	poll_both();
-	ASSERT_EQ(client_b.poll(), Status::Ok);
+	for (int i = 0; i < 8; ++i) {
+		poll_both();
+		ASSERT_EQ(client_b.poll(), Status::Ok);
+	}
 	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 
 	const std::array<std::uint8_t, 3u> data_a{ 0xAAu, 0x01u, 0x02u };
@@ -355,8 +357,10 @@ TEST_F(NodeReqResp, TwoClientsSendToServerBothSucceed) {
 	ASSERT_EQ(client_b.request(server_id, EndpointId(1u), as_bytes(data_b),
 	                           &RespCapture::on_response, &RespCapture::on_failure, opts_b),
 	          Status::Ok);
-	poll_both();
-	ASSERT_EQ(client_b.poll(), Status::Ok);
+	for (int i = 0; i < 8; ++i) {
+		poll_both();
+		ASSERT_EQ(client_b.poll(), Status::Ok);
+	}
 
 	expect_response(ResponseStatus::ok(), as_bytes(data_a));
 	expect_idle();
@@ -994,11 +998,11 @@ TEST_F(NodeReqResp, ChainedAuxDataUsesLastValueAndPassesResponseModifier) {
 #if !LICOM_ENABLE_TIMING
 TEST_F(NodeReqResp, TimingWithoutSupportNacksReliableAndIgnoresBestEffort) {
 	ASSERT_NO_FATAL_FAILURE(connect());
-	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, DEFINE_ENDPOINT(1u, echo_handler));
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(server, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, echo_handler));
 
 	wire::TimingSection timing{};
 	timing.time_in_seconds = false;
-	timing.type = wire::TimingType::Timestamp;
+	timing.ttype = types::TimingType::timestamp();
 	timing.time = 12345u;
 
 	wire::RequestSection req{};

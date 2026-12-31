@@ -190,8 +190,10 @@ TEST_F(NodePubSub, BroadcastFallbackFiltersLocally) {
 	ASSERT_EQ(sub1.node.subscribe(topic), Status::Ok);
 	ASSERT_EQ(pub.node.poll(), Status::Ok);
 	ASSERT_EQ(publish(pub, topic), Status::Ok);
-	ASSERT_EQ(sub1.node.poll(), Status::Ok);
-	ASSERT_EQ(sub2.node.poll(), Status::Ok);
+	for (int i = 0; i < 8; ++i) {
+		ASSERT_EQ(sub1.node.poll(), Status::Ok);
+		ASSERT_EQ(sub2.node.poll(), Status::Ok);
+	}
 
 	EXPECT_EQ(sub1.cap.items.size(), 1u);
 	EXPECT_TRUE(sub2.cap.items.empty());
@@ -346,7 +348,7 @@ TEST_F(NodePubSub, SubscriberTableFullNacksUnicast) {
 	know(pub, extra);
 	const TopicId topic(11u);
 	ASSERT_EQ(pub.node.register_served_topic(topic), Status::Ok);
-	for (std::size_t i = 0u; i < kMaxSubscribers; ++i) {
+	for (std::size_t i = 0u; i < config::kMaxSubscribers; ++i) {
 		ASSERT_EQ(pub.node.state().subscribers.add_subscriber(
 					  topic, NodeId(static_cast<std::uint16_t>(100u + i))),
 		          Status::Ok);
@@ -360,7 +362,7 @@ TEST_F(NodePubSub, SubscriberTableFullNacksUnicast) {
 	inject_subscribe(extra, pub, true, 2u, topic);
 	ASSERT_EQ(pub.node.poll(), Status::Ok);
 	expect_nack(extra, NackReason::no_resources(), 2u);
-	EXPECT_EQ(pub.node.state().subscribers.subscriber_count(topic), kMaxSubscribers);
+	EXPECT_EQ(pub.node.state().subscribers.subscriber_count(topic), config::kMaxSubscribers);
 #endif
 }
 
@@ -732,7 +734,9 @@ TEST_F(NodePubSub, PublishMultipleEdgeCases) {
 	sub.tr.clear_rx();
 	EXPECT_EQ(pub.node.publish_multiple(as_items(items)), Status::BufferFull);
 	EXPECT_EQ(sub.tr.pending_rx(), 2u);
-	ASSERT_EQ(sub.node.poll(), Status::Ok);
+	for (int i = 0; i < 8; ++i) {
+		ASSERT_EQ(sub.node.poll(), Status::Ok);
+	}
 	EXPECT_EQ(sub.cap.items.size(), 2u);
 }
 
@@ -779,7 +783,9 @@ TEST_F(NodePubSub, TopicTableRoutesWithFallback) {
 
 	ASSERT_EQ(publish(pub, TopicId(101u)), Status::Ok);
 	ASSERT_EQ(publish(pub, TopicId(102u)), Status::Ok);
-	ASSERT_EQ(sub.node.poll(), Status::Ok);
+	for (int i = 0; i < 8; ++i) {
+		ASSERT_EQ(sub.node.poll(), Status::Ok);
+	}
 
 	EXPECT_EQ(hits, 1);
 	ASSERT_EQ(sub.cap.items.size(), 1u);

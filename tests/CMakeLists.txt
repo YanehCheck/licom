@@ -1,4 +1,4 @@
-licom_add_test(core_tests
+licom_add_test(unit_tests
   core/peer_test.cpp
 
   core/state/request_table_test.cpp
@@ -52,4 +52,11 @@ target_include_directories(sim_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 if(LICOM_BUILD_MBEDTLS_BACKEND)
   target_link_libraries(sim_tests PRIVATE licom_mbedtls)
   target_compile_definitions(sim_tests PRIVATE LICOM_TEST_WITH_MBEDTLS=1)
+endif()
+
+if(WIN32 AND TARGET licom_win)
+  licom_add_test(win_port_tests
+    ports/win_port_test.cpp
+  )
+  target_link_libraries(win_port_tests PRIVATE licom::win)
 endif()

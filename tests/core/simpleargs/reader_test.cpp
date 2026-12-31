@@ -1,3 +1,6 @@
+#if LICOM_ENABLE_RPC || LICOM_ENABLE_PARAM || LICOM_ENABLE_DIAG || LICOM_ENABLE_LEASE ||           \
+	LICOM_ENABLE_OTA
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -193,3 +196,6 @@ TEST(SimpleArgsReader, UnalignedElementsDecodeCorrectly) {
 	ASSERT_EQ(a.get<std::uint32_t>(1, v), Status::Ok);
 	EXPECT_EQ(v, 0xDEADBEEFu);
 }
+
+#endif // LICOM_ENABLE_RPC || LICOM_ENABLE_PARAM || LICOM_ENABLE_DIAG || LICOM_ENABLE_LEASE ||
+       // LICOM_ENABLE_OTA

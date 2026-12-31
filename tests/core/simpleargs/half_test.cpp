@@ -1,3 +1,6 @@
+#if LICOM_ENABLE_RPC || LICOM_ENABLE_PARAM || LICOM_ENABLE_DIAG || LICOM_ENABLE_LEASE || \
+	LICOM_ENABLE_OTA
+
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -61,3 +64,6 @@ TEST(SimpleArgsHalf, RoundsToNearestEven) {
 	EXPECT_EQ(Half::from_float(1.0f + std::ldexp(1.0f, -11) + std::ldexp(1.0f, -20)).bits(),
 	          0x3C01u);
 }
+
+#endif // LICOM_ENABLE_RPC || LICOM_ENABLE_PARAM || LICOM_ENABLE_DIAG || LICOM_ENABLE_LEASE ||
+       // LICOM_ENABLE_OTA

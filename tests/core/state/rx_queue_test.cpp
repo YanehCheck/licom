@@ -1,3 +1,5 @@
+#if LICOM_RX_QUEUE_SLOTS > 0
+
 #include <gtest/gtest.h>
 
 #include "licom/state/rx_queue.hpp"
@@ -424,3 +426,5 @@ TEST(RxQueue, PreservesMetaAndPayloadBytes) {
 	EXPECT_EQ(out->data[3], 0xEF);
 	q.release(*out);
 }
+
+#endif // LICOM_RX_QUEUE_SLOTS > 0

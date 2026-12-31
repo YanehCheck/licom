@@ -86,39 +86,46 @@ namespace {
 	};
 
 } // namespace
-
 TEST_F(NodeRxPipeline, DupSuppressionEpochRestartAndStaleDrop) {
 	ASSERT_NO_FATAL_FAILURE(init_pair(TopicId(1u)));
 	ASSERT_NO_FATAL_FAILURE(seed_peer(NodeId(1u), RestartEpoch(10u)));
+
+	auto drain_b = [&]() {
+		while (tr_b.pending_rx() > 0u) {
+			ASSERT_EQ(b.poll(), Status::Ok);
+		}
+		for (std::size_t i = 0u; i < config::kRxQueueSlots; ++i) {
+			ASSERT_EQ(b.poll(), Status::Ok);
+		}
+	};
 
 	// Dup 5 dropped; OOO 4 accepted.
 	send_pub_raw(NodeId(1u), 5u, 10u);
 	send_pub_raw(NodeId(1u), 5u, 10u);
 	send_pub_raw(NodeId(1u), 4u, 10u);
-	ASSERT_EQ(b.poll(), Status::Ok);
+	drain_b();
 	EXPECT_EQ(cap.items.size(), 2u);
 
 	// Stale epoch dropped.
 	send_pub_raw(NodeId(1u), 1u, 9u);
-	ASSERT_EQ(b.poll(), Status::Ok);
+	drain_b();
 	EXPECT_EQ(cap.items.size(), 2u);
 
 	// New epoch resets dup_window.
 	send_pub_raw(NodeId(1u), 5u, 11u);
-	ASSERT_EQ(b.poll(), Status::Ok);
+	drain_b();
 	EXPECT_EQ(cap.items.size(), 3u);
 
 	// Secured msg ignored, dup_window untouched.
 	send_pub_raw(NodeId(1u), 6u, 11u, TopicId(1u), true);
-	ASSERT_EQ(b.poll(), Status::Ok);
+	drain_b();
 	EXPECT_EQ(cap.items.size(), 3u);
 
 	// Plaintext seq 6 still accepted.
 	send_pub_raw(NodeId(1u), 6u, 11u, TopicId(1u), false);
-	ASSERT_EQ(b.poll(), Status::Ok);
+	drain_b();
 	EXPECT_EQ(cap.items.size(), 4u);
 }
-
 TEST_F(NodeRxPipeline, DestinationFilterAndReliableReAck) {
 	ASSERT_NO_FATAL_FAILURE(init_pair(TopicId(5u)));
 	ASSERT_NO_FATAL_FAILURE(seed_peer(NodeId(1u), RestartEpoch(1u)));
@@ -315,6 +322,15 @@ TEST_F(NodeRxPipeline, PeerRestartWhileInflight) {
 	ASSERT_NO_FATAL_FAILURE(init_pair(TopicId(4u)));
 	ASSERT_NO_FATAL_FAILURE(seed_peer(NodeId(1u), RestartEpoch(5u)));
 
+	auto drain_b = [&]() {
+		while (tr_b.pending_rx() > 0u) {
+			ASSERT_EQ(b.poll(), Status::Ok);
+		}
+		for (std::size_t i = 0u; i < config::kRxQueueSlots; ++i) {
+			ASSERT_EQ(b.poll(), Status::Ok);
+		}
+	};
+
 	// Node A puts a reliable unicast in flight to B.
 	std::array<std::uint8_t, 32u> rel_buf{};
 	MessageBuilder mb(helpers::Span<std::uint8_t>(rel_buf.data(), rel_buf.size()));
@@ -333,7 +349,7 @@ TEST_F(NodeRxPipeline, PeerRestartWhileInflight) {
 	// Node B receives a message from A at restarted epoch 6 with same seq=1.
 	send_pub_raw(NodeId(1u), 1u, 6u, TopicId(4u));
 
-	ASSERT_EQ(b.poll(), Status::Ok);
+	drain_b();
 	EXPECT_EQ(cap.items.size(), 1u);
 	// A's inflight entry is unaffected until ACK/timeout.
 	EXPECT_EQ(a.state().inflight.size(), 1u);

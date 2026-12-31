@@ -571,7 +571,8 @@ TEST_F(NodeDiag, DroppedFirstRequestRetriesAndSucceeds) {
 	expect_idle();
 }
 
-#if LICOM_ENABLE_SECURITY && LICOM_ENABLE_SUITE_AES128_GCM_AEAD
+#if LICOM_ENABLE_SECURITY && LICOM_ENABLE_SUITE_AES128_GCM_AEAD && LICOM_ENABLE_TIMING &&          \
+	LICOM_INCLUDE_DEFAULT_STATIC_KEYSTORE
 TEST_F(NodeDiag, SecuredDiagStatusOverAes128GcmRoundTrip) {
 	constexpr std::array<std::uint8_t, 16u> kKey{
 		0x01u, 0x02u, 0x03u, 0x04u, 0x05u, 0x06u, 0x07u, 0x08u,
@@ -581,8 +582,8 @@ TEST_F(NodeDiag, SecuredDiagStatusOverAes128GcmRoundTrip) {
 
 	security::StaticKeyStore keys_srv;
 	security::StaticKeyStore keys_cli;
-	ASSERT_EQ(keys_srv.add_key(1u, as_bytes(kKey)), Status::Ok);
-	ASSERT_EQ(keys_cli.add_key(1u, as_bytes(kKey)), Status::Ok);
+	LICOM_DEFINE_KEYS(keys_srv, LICOM_DEFINE_KEY(1u, kKey));
+	LICOM_DEFINE_KEYS(keys_cli, LICOM_DEFINE_KEY(1u, kKey));
 
 #if LICOM_TEST_WITH_MBEDTLS
 	backends::MbedTlsCryptoBackend crypto_srv(keys_srv);
@@ -623,8 +624,9 @@ TEST_F(NodeDiag, SecuredDiagStatusOverAes128GcmRoundTrip) {
 	EXPECT_EQ(g_cap.peer, server_id);
 	EXPECT_EQ(g_cap.srv, ApplicationService::diagnostics());
 }
-#endif
 
+#endif // LICOM_ENABLE_SECURITY && LICOM_ENABLE_SUITE_AES128_GCM_AEAD && LICOM_ENABLE_TIMING &&          \
+	LICOM_INCLUDE_DEFAULT_STATIC_KEYSTORE 
 
 TEST_F(NodeDiag, DuplicateResetRunsCallbackOnlyOnce) {
 	auto srv_cfg = make_quiet_cfg(server_id);

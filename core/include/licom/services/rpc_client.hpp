@@ -36,7 +36,7 @@ namespace licom::services {
 	inline void rpc_response_thunk(types::ResponseStatus status,
 	                               helpers::Span<const std::uint8_t> payload,
 	                               const ResponseRxContext& ctx) {
-		typed_response_thunk<OnOk, Second, Third>(status, payload, ctx);
+		detail::typed_response_thunk<OnOk, Second, Third>(status, payload, ctx);
 	}
 
 	template <auto OnOk, auto Second = nullptr, auto Third = nullptr>
@@ -47,11 +47,11 @@ namespace licom::services {
 		using T = std::decay_t<decltype(Third)>;
 
 		auto dispatch_err = [&](types::ResponseStatus err_status) {
-			if constexpr (IsResponseErrHandler<S>::value) {
-				invoke_response_error<Second>(err_status, payload, ctx);
+			if constexpr (detail::IsResponseErrHandler<S>::value) {
+				detail::invoke_response_error<Second>(err_status, payload, ctx);
 			}
-			else if constexpr (IsResponseErrHandler<T>::value) {
-				invoke_response_error<Third>(err_status, payload, ctx);
+			else if constexpr (detail::IsResponseErrHandler<T>::value) {
+				detail::invoke_response_error<Third>(err_status, payload, ctx);
 			}
 		};
 
@@ -68,7 +68,7 @@ namespace licom::services {
 			return;
 		}
 
-		constexpr std::size_t kMaxEntries = 16u;
+		constexpr std::size_t kMaxEntries = 32u;
 		std::array<RpcDescriptorView, kMaxEntries> views{};
 		std::size_t parsed = 0u;
 
@@ -91,8 +91,8 @@ namespace licom::services {
 			helpers::Span<const RpcDescriptorView>(views.data(), parsed),
 		};
 
-		using Traits = FnTraits<decltype(OnOk)>;
-		if constexpr (EndsWithResponseCtx<typename Traits::ArgsTuple>::value) {
+		using Traits = detail::FnTraits<decltype(OnOk)>;
+		if constexpr (detail::EndsWithResponseCtx<typename Traits::ArgsTuple>::value) {
 			OnOk(result, ctx);
 		}
 		else {

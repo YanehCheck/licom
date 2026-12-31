@@ -89,8 +89,8 @@ namespace licom::state {
 	/** @brief Fixed-capacity publisher table: registered topics -> subscribed peer NodeIds. */
 	class SubscriberTable {
 	public:
-		inline static constexpr std::size_t kMaxTopics = kMaxPubTopics;
-		inline static constexpr std::size_t kMaxSubscribers = kMaxSubscribers;
+		inline static constexpr std::size_t kMaxTopics = config::kMaxPubTopics;
+		inline static constexpr std::size_t kMaxSubscribers = config::kMaxSubscribers;
 
 		struct TopicSlot {
 			bool occupied = false;
