@@ -29,7 +29,7 @@ TEST(Capabilities, FromConfigDefaultsAndOverrides) { // Uses the default configu
 	EXPECT_EQ(default_caps.tag, 0u);
 	EXPECT_EQ(default_caps.sreq, SecurityPolicy::None);
 	EXPECT_EQ(default_caps.spref, SecuritySuite{});
-	EXPECT_EQ(default_caps.max_rx, static_cast<std::uint16_t>(config::kMaxMessage));
+	EXPECT_EQ(default_caps.max_rx, static_cast<std::uint16_t>(config::kMaxMessageSize));
 
 	Service expected_svc = Service::None;
 	if constexpr (config::kTiming)

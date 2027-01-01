@@ -58,8 +58,7 @@ namespace licom::sim {
 			: net_(net), addr_(addr) {
 			if (addr_.length > 0u) {
 				const std::size_t len =
-					addr_.length < types::HardwareId::kMaxBytes ? addr_.length
-					                                            : types::HardwareId::kMaxBytes;
+					addr_.length < config::kMaxHwIdSize ? addr_.length : config::kMaxHwIdSize;
 				(void) hw_id_.assign(helpers::Span<const std::uint8_t>(addr_.bytes.data(), len));
 			}
 		}

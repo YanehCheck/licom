@@ -203,9 +203,9 @@ namespace licom::types {
 				}
 			}
 
-			const std::uint16_t rx_limit =
-				(config::kMaxMessage >= config::kMinMessageSize && config::kMaxMessage <= 65535u)
-					? static_cast<std::uint16_t>(config::kMaxMessage)
+			const std::uint16_t rx_limit = (config::kMaxMessageSize >= config::kMinMessageSize &&
+			                                config::kMaxMessageSize <= 65535u)
+			                                   ? static_cast<std::uint16_t>(config::kMaxMessageSize)
 					: static_cast<std::uint16_t>(0);
 
 			Capabilities caps{};

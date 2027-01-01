@@ -114,7 +114,7 @@ namespace licom::state {
 		/** @brief Advances @p entry's transmission count and doubles RTO up to kMaxRtoMs. */
 		static void schedule_next_retry(InflightEntry& entry, std::uint32_t now_ms) {
 			++entry.tx_count;
-			entry.rto_ms = std::min(entry.rto_ms * 2u, kMaxRtoMs);
+			entry.rto_ms = (std::min)(entry.rto_ms * 2u, kMaxRtoMs);
 			entry.next_retry_at_ms = static_cast<std::uint32_t>(now_ms + entry.rto_ms);
 		}
 

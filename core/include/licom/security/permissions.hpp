@@ -74,7 +74,48 @@ namespace licom::security {
 		constexpr bool operator!=(KeyPermissions other) const {
 			return bits != other.bits;
 		}
+
+		constexpr KeyPermissions& operator|=(std::uint32_t mask) {
+			bits |= mask;
+			return *this;
+		}
+		constexpr KeyPermissions& operator&=(std::uint32_t mask) {
+			bits &= mask;
+			return *this;
+		}
 	};
+
+	constexpr KeyPermissions operator|(KeyPermissions lhs, std::uint32_t rhs) {
+		return KeyPermissions(lhs.bits | rhs);
+	}
+	constexpr KeyPermissions operator|(std::uint32_t lhs, KeyPermissions rhs) {
+		return KeyPermissions(lhs | rhs.bits);
+	}
+	constexpr KeyPermissions operator&(KeyPermissions lhs, std::uint32_t rhs) {
+		return KeyPermissions(lhs.bits & rhs);
+	}
+	constexpr KeyPermissions operator&(std::uint32_t lhs, KeyPermissions rhs) {
+		return KeyPermissions(lhs & rhs.bits);
+	}
+	constexpr bool operator==(KeyPermissions lhs, std::uint32_t rhs) {
+		return lhs.bits == rhs;
+	}
+	constexpr bool operator==(std::uint32_t lhs, KeyPermissions rhs) {
+		return lhs == rhs.bits;
+	}
+	constexpr bool operator!=(KeyPermissions lhs, std::uint32_t rhs) {
+		return lhs.bits != rhs;
+	}
+	constexpr bool operator!=(std::uint32_t lhs, KeyPermissions rhs) {
+		return lhs != rhs.bits;
+	}
+
+	namespace detail {
+		template <unsigned Bit> [[nodiscard]] constexpr KeyPermissions make_app_perm() noexcept {
+			static_assert(Bit < 16 && Bit >= 0, "LICOM_APP_PERM bit index must be in range 0..15");
+			return KeyPermissions(std::uint32_t{ 1 } << (16u + Bit));
+		}
+	} // namespace detail
 
 	namespace perms {
 		// Built-in LiCoM permissions
@@ -117,5 +158,13 @@ namespace licom::security {
 	} // namespace perms
 
 } // namespace licom::security
+
+/**
+ * @brief Application-defined permission flag for bit @p bit (0..15 -> bits 16..31). Equivalent to
+ * `licom::security::KeyPermissions::app(bit)`.
+ * Uses a template helper to static_assert the range at compile time instead of
+ * silently returning 0 via KeyPermissions::app().
+ */
+#define LICOM_MAKE_APP_PERM(bit) ::licom::security::detail::make_app_perm<(bit)>()
 
 #endif // LICOM_ENABLE_KEY_PERMISSIONS

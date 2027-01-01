@@ -418,19 +418,76 @@ template <typename T> constexpr std::size_t rpc_spec_size() noexcept {
 
 } // namespace licom::services
 
+#define LICOM_RPC_EXPAND(x) x
+#define LICOM_RPC_PICK_2_3(_1, _2, _3, NAME, ...) NAME
+
+#define LICOM_RPC_DEF_FAST_2(id_val, fn)                                                           \
+	::licom::services::detail::RpcDef {                                                            \
+		::licom::state::make_endpoint(::licom::types::EndpointId(id_val),                          \
+		                              &::licom::services::detail::rpc_thunk<(fn)>),                \
+			::licom::services::detail::make_rpc_descriptor<(fn)>((id_val), #fn)                    \
+	}
+#define LICOM_RPC_DEF_FAST_3(id_val, fn, perms)                                                    \
+	::licom::services::detail::RpcDef {                                                            \
+		::licom::state::make_endpoint(::licom::types::EndpointId(id_val),                          \
+		                              &::licom::services::detail::rpc_thunk<(fn)>, nullptr, false, \
+		                              (perms)),                                                    \
+			::licom::services::detail::make_rpc_descriptor<(fn)>((id_val), #fn)                    \
+	}
+
+#define LICOM_RPC_DEF_SLOW_2(id_val, fn)                                                           \
+	::licom::services::detail::RpcDef {                                                            \
+		::licom::state::make_endpoint(::licom::types::EndpointId(id_val),                          \
+		                              &::licom::services::detail::rpc_thunk<(fn)>, nullptr, true), \
+			::licom::services::detail::make_rpc_descriptor<(fn)>((id_val), #fn)                    \
+	}
+#define LICOM_RPC_DEF_SLOW_3(id_val, fn, perms)                                                    \
+	::licom::services::detail::RpcDef {                                                            \
+		::licom::state::make_endpoint(::licom::types::EndpointId(id_val),                          \
+		                              &::licom::services::detail::rpc_thunk<(fn)>, nullptr, true,  \
+		                              (perms)),                                                    \
+			::licom::services::detail::make_rpc_descriptor<(fn)>((id_val), #fn)                    \
+	}
+
+#define LICOM_RPC_DEF_FAST_CTX_2(id_val, fn)                                                       \
+	::licom::services::detail::RpcDef {                                                            \
+		::licom::state::make_endpoint(::licom::types::EndpointId(id_val),                          \
+		                              &::licom::services::detail::rpc_thunk_ctx<(fn)>),            \
+			::licom::services::detail::make_rpc_descriptor<(fn)>((id_val), #fn)                    \
+	}
+#define LICOM_RPC_DEF_FAST_CTX_3(id_val, fn, perms)                                                \
+	::licom::services::detail::RpcDef {                                                            \
+		::licom::state::make_endpoint(::licom::types::EndpointId(id_val),                          \
+		                              &::licom::services::detail::rpc_thunk_ctx<(fn)>, nullptr,    \
+		                              false, (perms)),                                             \
+			::licom::services::detail::make_rpc_descriptor<(fn)>((id_val), #fn)                    \
+	}
+
+#define LICOM_RPC_DEF_SLOW_CTX_2(id_val, fn)                                                       \
+	::licom::services::detail::RpcDef {                                                            \
+		::licom::state::make_endpoint(::licom::types::EndpointId(id_val),                          \
+		                              &::licom::services::detail::rpc_thunk_ctx<(fn)>, nullptr,    \
+		                              true),                                                       \
+			::licom::services::detail::make_rpc_descriptor<(fn)>((id_val), #fn)                    \
+	}
+#define LICOM_RPC_DEF_SLOW_CTX_3(id_val, fn, perms)                                                \
+	::licom::services::detail::RpcDef {                                                            \
+		::licom::state::make_endpoint(::licom::types::EndpointId(id_val),                          \
+		                              &::licom::services::detail::rpc_thunk_ctx<(fn)>, nullptr,    \
+		                              true, (perms)),                                              \
+			::licom::services::detail::make_rpc_descriptor<(fn)>((id_val), #fn)                    \
+	}
+
 /**
  * @brief Declares a fast RPC endpoint (piggybacked ACK/Response) with auto-generated thunk and
  * descriptor. Supports both plain `Fn(args...)` and `Fn(const RequestRxContext&, args...)`.
  * @param id_val Endpoint ID.
  * @param fn     RPC handler function pointer.
+ * @param ...    Optional required_app_perms (`std::uint16_t`).
  */
-#define LICOM_DEFINE_RPC_ENDPOINT(id_val, fn)                                                      \
-	::licom::services::detail::RpcDef {                                                            \
-		::licom::state::EndpointEntry{ ::licom::types::EndpointId(id_val),                         \
-			                           &::licom::services::detail::rpc_thunk<(fn)>, nullptr,       \
-			                           false },                                                    \
-			::licom::services::detail::make_rpc_descriptor<(fn)>((id_val), #fn)                    \
-	}
+#define LICOM_DEFINE_RPC_ENDPOINT(...)                                                             \
+	LICOM_RPC_EXPAND(                                                                              \
+		LICOM_RPC_PICK_2_3(__VA_ARGS__, LICOM_RPC_DEF_FAST_3, LICOM_RPC_DEF_FAST_2)(__VA_ARGS__))
 
 /**
  * @brief Declares a slow RPC endpoint (sends standalone ACK before dispatching @p fn) with
@@ -438,42 +495,33 @@ template <typename T> constexpr std::size_t rpc_spec_size() noexcept {
  * Supports both plain `Fn(args...)` and `Fn(const RequestRxContext&, args...)`.
  * @param id_val Endpoint ID.
  * @param fn     RPC handler function pointer.
+ * @param ...    Optional required_app_perms (`std::uint16_t`).
  */
-#define LICOM_DEFINE_RPC_ENDPOINT_SLOW(id_val, fn)                                                 \
-	::licom::services::detail::RpcDef {                                                            \
-		::licom::state::EndpointEntry{ ::licom::types::EndpointId(id_val),                         \
-			                           &::licom::services::detail::rpc_thunk<(fn)>, nullptr,       \
-			                           true },                                                     \
-			::licom::services::detail::make_rpc_descriptor<(fn)>((id_val), #fn)                    \
-	}
+#define LICOM_DEFINE_RPC_ENDPOINT_SLOW(...)                                                        \
+	LICOM_RPC_EXPAND(                                                                              \
+		LICOM_RPC_PICK_2_3(__VA_ARGS__, LICOM_RPC_DEF_SLOW_3, LICOM_RPC_DEF_SLOW_2)(__VA_ARGS__))
 
 /**
  * @brief Declares a fast RPC endpoint (piggybacked ACK/Response) whose handler takes
  * `const RequestRxContext&` as its first parameter (e.g., to inspect timing modifiers).
  * @param id_val Endpoint ID.
  * @param fn     RPC handler function pointer `Fn(const RequestRxContext&, args...)`.
+ * @param ...    Optional required_app_perms (`std::uint16_t`).
  */
-#define LICOM_DEFINE_RPC_ENDPOINT_CTX(id_val, fn)                                                  \
-	::licom::services::detail::RpcDef {                                                            \
-		::licom::state::EndpointEntry{ ::licom::types::EndpointId(id_val),                         \
-			                           &::licom::services::detail::rpc_thunk_ctx<(fn)>, nullptr,   \
-			                           false },                                                    \
-			::licom::services::detail::make_rpc_descriptor<(fn)>((id_val), #fn)                    \
-	}
+#define LICOM_DEFINE_RPC_ENDPOINT_CTX(...)                                                         \
+	LICOM_RPC_EXPAND(LICOM_RPC_PICK_2_3(__VA_ARGS__, LICOM_RPC_DEF_FAST_CTX_3,                     \
+	                                    LICOM_RPC_DEF_FAST_CTX_2)(__VA_ARGS__))
 
 /**
  * @brief Declares a slow RPC endpoint (sends standalone ACK before dispatching @p fn) whose
  * handler takes `const RequestRxContext&` as its first parameter.
  * @param id_val Endpoint ID.
  * @param fn     RPC handler function pointer `Fn(const RequestRxContext&, args...)`.
+ * @param ...    Optional required_app_perms (`std::uint16_t`).
  */
-#define LICOM_DEFINE_RPC_ENDPOINT_SLOW_CTX(id_val, fn)                                             \
-	::licom::services::detail::RpcDef {                                                            \
-		::licom::state::EndpointEntry{ ::licom::types::EndpointId(id_val),                         \
-			                           &::licom::services::detail::rpc_thunk_ctx<(fn)>, nullptr,   \
-			                           true },                                                     \
-			::licom::services::detail::make_rpc_descriptor<(fn)>((id_val), #fn)                    \
-	}
+#define LICOM_DEFINE_RPC_ENDPOINT_SLOW_CTX(...)                                                    \
+	LICOM_RPC_EXPAND(LICOM_RPC_PICK_2_3(__VA_ARGS__, LICOM_RPC_DEF_SLOW_CTX_3,                     \
+	                                    LICOM_RPC_DEF_SLOW_CTX_2)(__VA_ARGS__))
 
 /**
  * @brief Builds the RPC endpoint table and the 0xFFFF introspection descriptor table, then
@@ -500,11 +548,10 @@ template <typename T> constexpr std::size_t rpc_spec_size() noexcept {
 			for (std::size_t i = 0u; i < licom_rpc_count_; ++i) {                                  \
 				arr[i] = licom_rpc_defs_[i].entry;                                                 \
 			}                                                                                      \
-			arr[licom_rpc_count_] = ::licom::state::EndpointEntry{                                 \
+			arr[licom_rpc_count_] = ::licom::state::make_endpoint(                                 \
 				::licom::types::EndpointId(::licom::services::kRpcIntrospectionEndpointId),        \
 				&::licom::services::detail::rpc_introspect_handler,                                \
-				const_cast<void*>(static_cast<const void*>(&licom_rpc_desc_span_)), false          \
-			};                                                                                     \
+				const_cast<void*>(static_cast<const void*>(&licom_rpc_desc_span_)));               \
 			return arr;                                                                            \
 		}();                                                                                       \
 		(node).set_rpc_endpoints(::licom::helpers::Span<const ::licom::state::EndpointEntry>(      \
@@ -521,12 +568,13 @@ template <typename T> constexpr std::size_t rpc_spec_size() noexcept {
 		static constexpr ::licom::helpers::Span<const ::licom::services::RpcDescriptor>            \
 			licom_rpc_desc_span_{};                                                                \
 		static constexpr ::licom::state::EndpointEntry licom_rpc_entries_[] = {                    \
-			::licom::state::EndpointEntry{                                                         \
+			::licom::state::make_endpoint(                                                         \
 				::licom::types::EndpointId(::licom::services::kRpcIntrospectionEndpointId),        \
 				&::licom::services::detail::rpc_introspect_handler,                                \
-				const_cast<void*>(static_cast<const void*>(&licom_rpc_desc_span_)), false },       \
+				const_cast<void*>(static_cast<const void*>(&licom_rpc_desc_span_))),               \
 		};                                                                                         \
 		(node).set_rpc_endpoints(                                                                  \
 			::licom::helpers::Span<const ::licom::state::EndpointEntry>(licom_rpc_entries_, 1u));  \
 	} while (0)
-#endif
+
+#endif // LICOM_ENABLE_RPC

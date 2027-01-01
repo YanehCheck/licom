@@ -10,7 +10,6 @@
 #define LICOM_VERSION_MINOR 0
 #define LICOM_VERSION_PATCH 0
 
-
 #define LICOM_LIBRARY_VERSION_MAJOR LICOM_VERSION_MAJOR
 #define LICOM_LIBRARY_VERSION_MINOR 0
 #define LICOM_LIBRARY_VERSION_PATCH 0
@@ -151,9 +150,10 @@
 #define LICOM_RX_IMMEDIATELY_PROCESS_CONTROL 1
 #endif
 
-// ---- typed constants --------------------------------------------------------
-
 namespace licom::config {
+
+	// ---- Typed constants --------------------------------------------------------
+
 	inline constexpr std::uint8_t kProtocolVersionMajor = LICOM_VERSION_MAJOR;
 	inline constexpr std::uint8_t kProtocolVersionMinor = LICOM_VERSION_MINOR;
 	inline constexpr std::uint8_t kProtocolVersionPatch = LICOM_VERSION_PATCH;
@@ -162,11 +162,10 @@ namespace licom::config {
 	inline constexpr std::uint32_t kLibraryVersionMinor = LICOM_LIBRARY_VERSION_MINOR;
 	inline constexpr std::uint32_t kLibraryVersionPatch = LICOM_LIBRARY_VERSION_PATCH;
 
-	inline constexpr std::size_t kMinMessageSize = 64;
 	inline constexpr std::size_t kMaxPeers = LICOM_MAX_PEERS;
 	inline constexpr std::size_t kMaxSubscribers = LICOM_MAX_SUBSCRIBERS;
 	inline constexpr std::size_t kMaxInflight = LICOM_MAX_INFLIGHT;
-	inline constexpr std::size_t kMaxMessage = LICOM_MAX_MESSAGE < 64 ? 0 : LICOM_MAX_MESSAGE;
+	inline constexpr std::size_t kMaxMessageSize = LICOM_MAX_MESSAGE < 64 ? 0 : LICOM_MAX_MESSAGE;
 	inline constexpr std::size_t kMaxSubscriptions = LICOM_MAX_SUBSCRIPTIONS;
 	inline constexpr std::size_t kMaxPubTopics = LICOM_MAX_PUB_TOPICS;
 	inline constexpr std::size_t kMaxRequests = LICOM_MAX_REQUESTS;
@@ -207,8 +206,27 @@ namespace licom::config {
 		LICOM_ENABLE_SUITE_CHACHA20_POLY1305_AEAD != 0;
 	inline constexpr bool kSuiteAes128GcmAead = LICOM_ENABLE_SUITE_AES128_GCM_AEAD != 0;
 
-	static_assert(kMaxMessage >= kMinMessageSize, "LICOM_MAX_MESSAGE below protocol minimum");
-	static_assert(kMaxMessage <= 65535, "LICOM_MAX_MESSAGE exceeds u16 length fields");
+	// ---- Protocol constants -----------------------------------------------------
+
+	/** @brief Protocol minimum message size in bytes. */
+	inline constexpr std::size_t kMinMessageSize = 64u;
+	/** @brief Raw broadcast/special node value. */
+	inline constexpr std::uint16_t kNodeIdBroadcastRaw = 0xFFFFu;
+	/** @brief Lowest value in the recommended static range. */
+	inline constexpr std::uint16_t kNodeIdStaticRangeMinRaw = 0x0000u;
+	/** @brief Highest value in the recommended static range. */
+	inline constexpr std::uint16_t kNodeIdStaticRangeMaxRaw = 0xAFFFu;
+	/** @brief Lowest value in the recommended dynamic range. */
+	inline constexpr std::uint16_t kNodeIdDynamicRangeMinRaw = 0xB000u;
+	/** @brief Highest value in the recommended dynamic range. */
+	inline constexpr std::uint16_t kNodeIdDynamicRangeMaxRaw = 0xFFFEu;
+	/** @brief Maximum number of bytes in a hardware identifier. */
+	inline constexpr std::size_t kMaxHwIdSize = 16u;
+
+	// ---- Assertion checks -------------------------------------------------------
+
+	static_assert(kMaxMessageSize >= kMinMessageSize, "LICOM_MAX_MESSAGE below protocol minimum");
+	static_assert(kMaxMessageSize <= 65535, "LICOM_MAX_MESSAGE exceeds u16 length fields");
 	static_assert(kMaxPeers >= 1 && kMaxPeers <= 65534, "LICOM_MAX_PEERS out of range");
 	static_assert(kMaxInflight >= 1 && kMaxInflight <= 255, "LICOM_MAX_INFLIGHT out of range");
 	static_assert(kPriorityLevels == 1 || kPriorityLevels == 2 || kPriorityLevels == 4 ||
@@ -227,4 +245,4 @@ namespace licom::config {
 	static_assert(kRxIngestLimit >= 1, "LICOM_RX_INGEST_LIMIT must be at least 1");
 	static_assert(!kKeyPermissions || kSecurity,
 	              "LICOM_ENABLE_KEY_PERMISSIONS requires LICOM_ENABLE_SECURITY");
-} // namespace licom
+} // namespace licom::config

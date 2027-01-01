@@ -230,7 +230,7 @@ namespace licom::ports::win {
 			return Status::Ok;
 		}
 
-		Status send_raw(const sockaddr_in& to, helpers::Span<const std::uint8_t> datagram) {
+		Status send_raw(const sockaddr_in& to, helpers::Span<const std::uint8_t> datagram) const {
 			if (datagram.size() > max_datagram_size()) {
 				return Status::BufferFull;
 			}

@@ -54,7 +54,7 @@ namespace licom {
 
 		[[nodiscard]] types::HardwareId hw_from_span(helpers::Span<const std::uint8_t> s) {
 			types::HardwareId hw{};
-			if (s.size() <= types::HardwareId::kMaxBytes) {
+			if (s.size() <= config::kMaxHwIdSize) {
 				(void) hw.assign(s);
 			}
 			return hw;
@@ -2462,8 +2462,8 @@ void Node::handle_subscribe(const wire::CommonHeader& header, const state::LinkA
 
 				const std::size_t rx_limit =
 					(state_.self_caps.max_rx >= config::kMinMessageSize)
-						? std::min<std::size_t>(state_.self_caps.max_rx, config::kMaxMessage)
-						: config::kMaxMessage;
+						? std::min<std::size_t>(state_.self_caps.max_rx, config::kMaxMessageSize)
+						: config::kMaxMessageSize;
 				constexpr std::size_t kOtaChunkWireOverhead = 48u;
 				const std::size_t rx_chunk_cap =
 					rx_limit > kOtaChunkWireOverhead ? rx_limit - kOtaChunkWireOverhead : 0u;
@@ -3384,10 +3384,9 @@ void Node::handle_subscribe(const wire::CommonHeader& header, const state::LinkA
 	}
 
 	types::NodeId Node::pick_dynamic_candidate() {
-		const std::uint32_t span = static_cast<std::uint32_t>(types::NodeId::kDynamicMaxRaw -
-		                                                      types::NodeId::kDynamicMinRaw + 1u);
+		const std::uint32_t span = static_cast<std::uint32_t>(config::kNodeIdDynamicRangeMaxRaw - config::kNodeIdDynamicRangeMinRaw + 1u);
 		const std::uint16_t candidate =
-			static_cast<std::uint16_t>(types::NodeId::kDynamicMinRaw + rand_range(0u, span - 1u));
+			static_cast<std::uint16_t>(config::kNodeIdDynamicRangeMinRaw + rand_range(0u, span - 1u));
 		return types::NodeId(candidate);
 	}
 

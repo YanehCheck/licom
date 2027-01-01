@@ -18,6 +18,9 @@
 #include "licom/types/base.hpp"
 #include "licom/types/reason.hpp"
 #include "licom/wire/writer.hpp"
+#if LICOM_ENABLE_KEY_PERMISSIONS
+#include "licom/security/permissions.hpp"
+#endif
 
 namespace licom::services {
 
@@ -310,19 +313,108 @@ namespace licom::services {
 
 } // namespace licom::services
 
+#define LICOM_PARAM_EXPAND(x) x
+#define LICOM_PARAM_PICK_2_3(_1, _2, _3, NAME, ...) NAME
+#define LICOM_PARAM_PICK_3_4(_1, _2, _3, _4, NAME, ...) NAME
+
+#define LICOM_PARAM_DEF_RW_2(id_val, var)                                                          \
+	::licom::services::detail::ParamDef {                                                          \
+		::licom::state::make_endpoint(::licom::types::EndpointId(id_val),                          \
+		                              &::licom::services::detail::param_rw_thunk<(&var)>),         \
+			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, false, false) \
+	}
+#define LICOM_PARAM_DEF_RW_3(id_val, var, perms)                                                   \
+	::licom::services::detail::ParamDef {                                                          \
+		::licom::state::make_endpoint(::licom::types::EndpointId(id_val),                          \
+		                              &::licom::services::detail::param_rw_thunk<(&var)>, nullptr, \
+		                              false, (perms)),                                             \
+			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, false, false) \
+	}
+
+#define LICOM_PARAM_DEF_RW_V_3(id_val, var, verify_fn)                                             \
+	::licom::services::detail::ParamDef {                                                          \
+		::licom::state::make_endpoint(                                                             \
+			::licom::types::EndpointId(id_val),                                                    \
+			&::licom::services::detail::param_rw_thunk<(&var), (verify_fn)>),                      \
+			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, false, false) \
+	}
+#define LICOM_PARAM_DEF_RW_V_4(id_val, var, verify_fn, perms)                                      \
+	::licom::services::detail::ParamDef {                                                          \
+		::licom::state::make_endpoint(                                                             \
+			::licom::types::EndpointId(id_val),                                                    \
+			&::licom::services::detail::param_rw_thunk<(&var), (verify_fn)>, nullptr, false,       \
+			(perms)),                                                                              \
+			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, false, false) \
+	}
+
+#define LICOM_PARAM_DEF_NV_2(id_val, var)                                                          \
+	::licom::services::detail::ParamDef {                                                          \
+		::licom::state::make_endpoint(::licom::types::EndpointId(id_val),                          \
+		                              &::licom::services::detail::param_rw_thunk<(&var)>),         \
+			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, false, true)  \
+	}
+#define LICOM_PARAM_DEF_NV_3(id_val, var, perms)                                                   \
+	::licom::services::detail::ParamDef {                                                          \
+		::licom::state::make_endpoint(::licom::types::EndpointId(id_val),                          \
+		                              &::licom::services::detail::param_rw_thunk<(&var)>, nullptr, \
+		                              false, (perms)),                                             \
+			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, false, true)  \
+	}
+
+#define LICOM_PARAM_DEF_NV_V_3(id_val, var, verify_fn)                                             \
+	::licom::services::detail::ParamDef {                                                          \
+		::licom::state::make_endpoint(                                                             \
+			::licom::types::EndpointId(id_val),                                                    \
+			&::licom::services::detail::param_rw_thunk<(&var), (verify_fn)>),                      \
+			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, false, true)  \
+	}
+#define LICOM_PARAM_DEF_NV_V_4(id_val, var, verify_fn, perms)                                      \
+	::licom::services::detail::ParamDef {                                                          \
+		::licom::state::make_endpoint(                                                             \
+			::licom::types::EndpointId(id_val),                                                    \
+			&::licom::services::detail::param_rw_thunk<(&var), (verify_fn)>, nullptr, false,       \
+			(perms)),                                                                              \
+			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, false, true)  \
+	}
+
+#define LICOM_PARAM_DEF_RO_2(id_val, var)                                                          \
+	::licom::services::detail::ParamDef {                                                          \
+		::licom::state::make_endpoint(::licom::types::EndpointId(id_val),                          \
+		                              &::licom::services::detail::param_ro_thunk<(&var)>),         \
+			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, true, false)  \
+	}
+#define LICOM_PARAM_DEF_RO_3(id_val, var, perms)                                                   \
+	::licom::services::detail::ParamDef {                                                          \
+		::licom::state::make_endpoint(::licom::types::EndpointId(id_val),                          \
+		                              &::licom::services::detail::param_ro_thunk<(&var)>, nullptr, \
+		                              false, (perms)),                                             \
+			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, true, false)  \
+	}
+
+#define LICOM_PARAM_DEF_RO_NV_2(id_val, var)                                                       \
+	::licom::services::detail::ParamDef {                                                          \
+		::licom::state::make_endpoint(::licom::types::EndpointId(id_val),                          \
+		                              &::licom::services::detail::param_ro_thunk<(&var)>),         \
+			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, true, true)   \
+	}
+#define LICOM_PARAM_DEF_RO_NV_3(id_val, var, perms)                                                \
+	::licom::services::detail::ParamDef {                                                          \
+		::licom::state::make_endpoint(::licom::types::EndpointId(id_val),                          \
+		                              &::licom::services::detail::param_ro_thunk<(&var)>, nullptr, \
+		                              false, (perms)),                                             \
+			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, true, true)   \
+	}
+
 /**
  * @brief Declares a read-write volatile PARAM endpoint with auto-generated thunk and descriptor.
  * Uses the stringified identifier @p var as the parameter name.
  * @param id_val Endpoint ID (`0x0000`–`0xFFFE`).
  * @param var    Target parameter variable.
+ * @param ...    Optional required_app_perms (`std::uint16_t`).
  */
-#define LICOM_DEFINE_PARAM_ENDPOINT(id_val, var)                                                   \
-	::licom::services::detail::ParamDef {                                                          \
-		::licom::state::EndpointEntry{ ::licom::types::EndpointId(id_val),                         \
-			                           &::licom::services::detail::param_rw_thunk<(&var)>,         \
-			                           nullptr, false },                                           \
-			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, false, false) \
-	}
+#define LICOM_DEFINE_PARAM_ENDPOINT(...)                                                           \
+	LICOM_PARAM_EXPAND(LICOM_PARAM_PICK_2_3(__VA_ARGS__, LICOM_PARAM_DEF_RW_3,                     \
+	                                        LICOM_PARAM_DEF_RW_2)(__VA_ARGS__))
 
 /**
  * @brief Declares a read-write volatile PARAM endpoint with a write verification callback.
@@ -331,72 +423,55 @@ namespace licom::services {
  * @param id_val    Endpoint ID (`0x0000`–`0xFFFE`).
  * @param var       Target parameter variable.
  * @param verify_fn Verification callback invoked before updating @p var.
+ * @param ...       Optional required_app_perms (`std::uint16_t`).
  */
-#define LICOM_DEFINE_PARAM_ENDPOINT_V(id_val, var, verify_fn)                                      \
-	::licom::services::detail::ParamDef {                                                          \
-		::licom::state::EndpointEntry{                                                             \
-			::licom::types::EndpointId(id_val),                                                    \
-			&::licom::services::detail::param_rw_thunk<(&var), (verify_fn)>, nullptr, false        \
-		},                                                                                         \
-			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, false, false) \
-	}
+#define LICOM_DEFINE_PARAM_ENDPOINT_V(...)                                                         \
+	LICOM_PARAM_EXPAND(LICOM_PARAM_PICK_3_4(__VA_ARGS__, LICOM_PARAM_DEF_RW_V_4,                   \
+	                                        LICOM_PARAM_DEF_RW_V_3)(__VA_ARGS__))
 
 /**
  * @brief Declares a read-write non-volatile PARAM endpoint with auto-generated thunk and
  * descriptor.
  * @param id_val Endpoint ID (`0x0000`–`0xFFFE`).
  * @param var    Target parameter variable.
+ * @param ...    Optional required_app_perms (`std::uint16_t`).
  */
-#define LICOM_DEFINE_PARAM_ENDPOINT_NV(id_val, var)                                                \
-	::licom::services::detail::ParamDef {                                                          \
-		::licom::state::EndpointEntry{ ::licom::types::EndpointId(id_val),                         \
-			                           &::licom::services::detail::param_rw_thunk<(&var)>,         \
-			                           nullptr, false },                                           \
-			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, false, true)  \
-	}
+#define LICOM_DEFINE_PARAM_ENDPOINT_NV(...)                                                        \
+	LICOM_PARAM_EXPAND(LICOM_PARAM_PICK_2_3(__VA_ARGS__, LICOM_PARAM_DEF_NV_3,                     \
+	                                        LICOM_PARAM_DEF_NV_2)(__VA_ARGS__))
 
 /**
  * @brief Declares a read-write non-volatile PARAM endpoint with a write verification callback.
  * @param id_val    Endpoint ID (`0x0000`–`0xFFFE`).
  * @param var       Target parameter variable.
  * @param verify_fn Verification callback invoked before updating @p var.
+ * @param ...       Optional required_app_perms (`std::uint16_t`).
  */
-#define LICOM_DEFINE_PARAM_ENDPOINT_NV_V(id_val, var, verify_fn)                                   \
-	::licom::services::detail::ParamDef {                                                          \
-		::licom::state::EndpointEntry{                                                             \
-			::licom::types::EndpointId(id_val),                                                    \
-			&::licom::services::detail::param_rw_thunk<(&var), (verify_fn)>, nullptr, false        \
-		},                                                                                         \
-			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, false, true)  \
-	}
+#define LICOM_DEFINE_PARAM_ENDPOINT_NV_V(...)                                                      \
+	LICOM_PARAM_EXPAND(LICOM_PARAM_PICK_3_4(__VA_ARGS__, LICOM_PARAM_DEF_NV_V_4,                   \
+	                                        LICOM_PARAM_DEF_NV_V_3)(__VA_ARGS__))
 
 /**
  * @brief Declares a read-only volatile PARAM endpoint. Write requests return
  * `RESPONSE(BAD_ARGS)`.
  * @param id_val Endpoint ID (`0x0000`–`0xFFFE`).
  * @param var    Target parameter variable.
+ * @param ...    Optional required_app_perms (`std::uint16_t`).
  */
-#define LICOM_DEFINE_READONLY_PARAM_ENDPOINT(id_val, var)                                          \
-	::licom::services::detail::ParamDef {                                                          \
-		::licom::state::EndpointEntry{ ::licom::types::EndpointId(id_val),                         \
-			                           &::licom::services::detail::param_ro_thunk<(&var)>,         \
-			                           nullptr, false },                                           \
-			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, true, false)  \
-	}
+#define LICOM_DEFINE_READONLY_PARAM_ENDPOINT(...)                                                  \
+	LICOM_PARAM_EXPAND(LICOM_PARAM_PICK_2_3(__VA_ARGS__, LICOM_PARAM_DEF_RO_3,                     \
+	                                        LICOM_PARAM_DEF_RO_2)(__VA_ARGS__))
 
 /**
  * @brief Declares a read-only non-volatile PARAM endpoint. Write requests return
  * `RESPONSE(BAD_ARGS)`.
  * @param id_val Endpoint ID (`0x0000`–`0xFFFE`).
  * @param var    Target parameter variable.
+ * @param ...    Optional required_app_perms (`std::uint16_t`).
  */
-#define LICOM_DEFINE_READONLY_PARAM_ENDPOINT_NV(id_val, var)                                       \
-	::licom::services::detail::ParamDef {                                                          \
-		::licom::state::EndpointEntry{ ::licom::types::EndpointId(id_val),                         \
-			                           &::licom::services::detail::param_ro_thunk<(&var)>,         \
-			                           nullptr, false },                                           \
-			::licom::services::detail::make_param_descriptor<(&var)>((id_val), #var, true, true)   \
-	}
+#define LICOM_DEFINE_READONLY_PARAM_ENDPOINT_NV(...)                                               \
+	LICOM_PARAM_EXPAND(LICOM_PARAM_PICK_2_3(__VA_ARGS__, LICOM_PARAM_DEF_RO_NV_3,                  \
+	                                        LICOM_PARAM_DEF_RO_NV_2)(__VA_ARGS__))
 
 /**
  * @brief Builds the PARAM endpoint table and the 0xFFFF introspection descriptor table, then
@@ -425,11 +500,10 @@ namespace licom::services {
 			for (std::size_t i = 0u; i < licom_param_count_; ++i) {                                \
 				arr[i] = licom_param_defs_[i].entry;                                               \
 			}                                                                                      \
-			arr[licom_param_count_] = ::licom::state::EndpointEntry{                               \
+			arr[licom_param_count_] = ::licom::state::make_endpoint(                               \
 				::licom::types::EndpointId(::licom::services::kParamIntrospectionEndpointId),      \
 				&::licom::services::detail::param_introspect_handler,                              \
-				const_cast<void*>(static_cast<const void*>(&licom_param_desc_span_)), false        \
-			};                                                                                     \
+				const_cast<void*>(static_cast<const void*>(&licom_param_desc_span_)));             \
 			return arr;                                                                            \
 		}();                                                                                       \
 		(node).set_param_endpoints(::licom::helpers::Span<const ::licom::state::EndpointEntry>(    \
@@ -446,10 +520,10 @@ namespace licom::services {
 		static constexpr ::licom::helpers::Span<const ::licom::services::ParamDescriptor>          \
 			licom_param_desc_span_{};                                                              \
 		static constexpr ::licom::state::EndpointEntry licom_param_entries_[] = {                  \
-			::licom::state::EndpointEntry{                                                         \
+			::licom::state::make_endpoint(                                                         \
 				::licom::types::EndpointId(::licom::services::kParamIntrospectionEndpointId),      \
 				&::licom::services::detail::param_introspect_handler,                              \
-				const_cast<void*>(static_cast<const void*>(&licom_param_desc_span_)), false },     \
+				const_cast<void*>(static_cast<const void*>(&licom_param_desc_span_))),             \
 		};                                                                                         \
 		(node).set_param_endpoints(::licom::helpers::Span<const ::licom::state::EndpointEntry>(    \
 			licom_param_entries_, 1u));                                                            \

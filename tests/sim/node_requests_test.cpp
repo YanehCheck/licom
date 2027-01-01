@@ -244,7 +244,7 @@ namespace {
 			std::array<std::uint8_t, 128u> buf{};
 			wire::MessageBuilder mb(helpers::Span<std::uint8_t>(buf.data(), buf.size()));
 			ASSERT_EQ(mb.write_header(hdr), Status::Ok);
-			(mb.write_section(sections), ...);
+			((void) mb.write_section(sections), ...);
 			ASSERT_EQ(from.send_unicast(to, mb.written(), Priority::default_value()), Status::Ok);
 		}
 

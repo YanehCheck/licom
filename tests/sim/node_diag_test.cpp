@@ -625,8 +625,7 @@ TEST_F(NodeDiag, SecuredDiagStatusOverAes128GcmRoundTrip) {
 	EXPECT_EQ(g_cap.srv, ApplicationService::diagnostics());
 }
 
-#endif // LICOM_ENABLE_SECURITY && LICOM_ENABLE_SUITE_AES128_GCM_AEAD && LICOM_ENABLE_TIMING &&          \
-	LICOM_INCLUDE_DEFAULT_STATIC_KEYSTORE 
+#endif // LICOM_ENABLE_SECURITY && LICOM_ENABLE_SUITE_AES128_GCM_AEAD && LICOM_ENABLE_TIMING && LICOM_INCLUDE_DEFAULT_STATIC_KEYSTORE 
 
 TEST_F(NodeDiag, DuplicateResetRunsCallbackOnlyOnce) {
 	auto srv_cfg = make_quiet_cfg(server_id);

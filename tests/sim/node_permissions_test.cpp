@@ -295,6 +295,11 @@ namespace {
 		}
 	};
 
+	inline constexpr auto kAppBit0 = LICOM_MAKE_APP_PERM(0);
+	inline constexpr auto kAppBit1 = LICOM_MAKE_APP_PERM(1);
+	inline constexpr auto kAppBit15 = LICOM_MAKE_APP_PERM(15);
+	inline constexpr auto kAppCombo = kAppBit0 | kAppBit1;
+
 } // namespace
 
 TEST_F(NodePermissions, MessageRejectAndAcceptViaKeyOverride) {
@@ -701,6 +706,519 @@ TEST_F(NodePermissions, SubscribeRejectAndAccept) {
 	ASSERT_EQ(cli.subscribe(topic, ctrl_allow), Status::Ok);
 	pump(cli, srv);
 	EXPECT_EQ(srv.state().subscribers.subscriber_count(topic), 1u);
+}
+
+TEST_F(NodePermissions, MessageUserPermSingleBit) {
+	auto& tr_cli = net.add_node(SimNetwork::make_addr(1u));
+	auto& tr_srv = net.add_node(SimNetwork::make_addr(2u));
+
+	StaticKeyStore keys_cli;
+	StaticKeyStore keys_srv;
+	setup_keys3<perms::Message.raw(), (perms::Message | kAppBit1).raw(),
+	            (perms::Message | kAppBit0).raw()>(keys_cli, keys_srv);
+	BackendHolder bh_cli(keys_cli);
+	BackendHolder bh_srv(keys_srv);
+
+	licom::Node cli(tr_cli, clk, st_cli, rng, &bh_cli.backend, &keys_cli);
+	licom::Node srv(tr_srv, clk, st_srv, rng, &bh_srv.backend, &keys_srv);
+
+	ASSERT_EQ(cli.init(make_sec_cfg(client_id)), Status::Ok);
+	ASSERT_EQ(srv.init(make_sec_cfg(server_id)), Status::Ok);
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(srv,
+	                               LICOM_DEFINE_MESSAGE_ENDPOINT(1u, msg_echo, nullptr, kAppBit0));
+	exchange_adv(cli, srv);
+
+	const std::array<std::uint8_t, 2u> body{ 0xAAu, 0xBBu };
+	RequestOptions opts_no_app{};
+	opts_no_app.key_id = kKeyId1;
+	RequestOptions opts_wrong_app{};
+	opts_wrong_app.key_id = kKeyId2;
+	RequestOptions opts_match{};
+	opts_match.key_id = kKeyId3;
+
+	g_cap.reset();
+	ASSERT_EQ(cli.request(server_id, EndpointId(1u), as_bytes(body), &on_raw_response, &on_net_err,
+	                      opts_no_app),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_unauthorized();
+	EXPECT_EQ(g_msg_calls, 0u);
+
+	g_cap.reset();
+	ASSERT_EQ(cli.request(server_id, EndpointId(1u), as_bytes(body), &on_raw_response, &on_net_err,
+	                      opts_wrong_app),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_unauthorized();
+	EXPECT_EQ(g_msg_calls, 0u);
+
+	g_cap.reset();
+	ASSERT_EQ(cli.request(server_id, EndpointId(1u), as_bytes(body), &on_raw_response, &on_net_err,
+	                      opts_match),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_ok();
+	EXPECT_EQ(g_msg_calls, 1u);
+}
+
+TEST_F(NodePermissions, MessageUserPermMultiBitRequiresAll) {
+	auto& tr_cli = net.add_node(SimNetwork::make_addr(1u));
+	auto& tr_srv = net.add_node(SimNetwork::make_addr(2u));
+
+	StaticKeyStore keys_cli;
+	StaticKeyStore keys_srv;
+	setup_keys4<(perms::Message | kAppBit0).raw(),
+	            (perms::Message | kAppBit1).raw(),
+	            (perms::Message | kAppCombo).raw(),
+	            (perms::Message | kAppCombo | kAppBit15)
+	                .raw()>(keys_cli, keys_srv);
+	BackendHolder bh_cli(keys_cli);
+	BackendHolder bh_srv(keys_srv);
+
+	licom::Node cli(tr_cli, clk, st_cli, rng, &bh_cli.backend, &keys_cli);
+	licom::Node srv(tr_srv, clk, st_srv, rng, &bh_srv.backend, &keys_srv);
+
+	ASSERT_EQ(cli.init(make_sec_cfg(client_id)), Status::Ok);
+	ASSERT_EQ(srv.init(make_sec_cfg(server_id)), Status::Ok);
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(srv, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, msg_echo, nullptr, kAppCombo));
+	exchange_adv(cli, srv);
+
+	RequestOptions opts_bit0{};
+	opts_bit0.key_id = kKeyId1;
+	RequestOptions opts_bit1{};
+	opts_bit1.key_id = kKeyId2;
+	RequestOptions opts_exact{};
+	opts_exact.key_id = kKeyId3;
+	RequestOptions opts_superset{};
+	opts_superset.key_id = kKeyId4;
+
+	g_cap.reset();
+	ASSERT_EQ(
+		cli.request(server_id, EndpointId(1u), Bytes{}, &on_raw_response, &on_net_err, opts_bit0),
+		Status::Ok);
+	pump(cli, srv);
+	expect_unauthorized();
+
+	g_cap.reset();
+	ASSERT_EQ(
+		cli.request(server_id, EndpointId(1u), Bytes{}, &on_raw_response, &on_net_err, opts_bit1),
+		Status::Ok);
+	pump(cli, srv);
+	expect_unauthorized();
+
+	g_cap.reset();
+	ASSERT_EQ(
+		cli.request(server_id, EndpointId(1u), Bytes{}, &on_raw_response, &on_net_err, opts_exact),
+		Status::Ok);
+	pump(cli, srv);
+	expect_ok();
+
+	g_cap.reset();
+	ASSERT_EQ(cli.request(server_id, EndpointId(1u), Bytes{}, &on_raw_response, &on_net_err,
+	                      opts_superset),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_ok();
+	EXPECT_EQ(g_msg_calls, 2u);
+}
+
+TEST_F(NodePermissions, MessageUserPermHighBitBoundary) {
+	auto& tr_cli = net.add_node(SimNetwork::make_addr(1u));
+	auto& tr_srv = net.add_node(SimNetwork::make_addr(2u));
+
+	StaticKeyStore keys_cli;
+	StaticKeyStore keys_srv;
+	setup_keys2<(perms::Message | kAppBit0).raw(),
+	            (perms::Message | kAppBit15).raw()>(keys_cli, keys_srv);
+	BackendHolder bh_cli(keys_cli);
+	BackendHolder bh_srv(keys_srv);
+
+	licom::Node cli(tr_cli, clk, st_cli, rng, &bh_cli.backend, &keys_cli);
+	licom::Node srv(tr_srv, clk, st_srv, rng, &bh_srv.backend, &keys_srv);
+
+	ASSERT_EQ(cli.init(make_sec_cfg(client_id)), Status::Ok);
+	ASSERT_EQ(srv.init(make_sec_cfg(server_id)), Status::Ok);
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(srv, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, msg_echo, nullptr, kAppBit15));
+	exchange_adv(cli, srv);
+
+	RequestOptions opts_low{};
+	opts_low.key_id = kKeyId1;
+	RequestOptions opts_high{};
+	opts_high.key_id = kKeyId2;
+
+	g_cap.reset();
+	ASSERT_EQ(
+		cli.request(server_id, EndpointId(1u), Bytes{}, &on_raw_response, &on_net_err, opts_low),
+		Status::Ok);
+	pump(cli, srv);
+	expect_unauthorized();
+
+	g_cap.reset();
+	ASSERT_EQ(
+		cli.request(server_id, EndpointId(1u), Bytes{}, &on_raw_response, &on_net_err, opts_high),
+		Status::Ok);
+	pump(cli, srv);
+	expect_ok();
+	EXPECT_EQ(g_msg_calls, 1u);
+}
+
+TEST_F(NodePermissions, MessageUserPermAndBuiltinDisjoint) {
+	auto& tr_cli = net.add_node(SimNetwork::make_addr(1u));
+	auto& tr_srv = net.add_node(SimNetwork::make_addr(2u));
+
+	StaticKeyStore keys_cli;
+	StaticKeyStore keys_srv;
+	// Key 1: app bits only (no Message)
+	// Key 2: Message only (no app bits)
+	// Key 3: Message + app bit
+	setup_keys3<(kAppBit0).raw(), (perms::Message).raw(),
+	            (perms::Message | kAppBit0).raw()>(keys_cli, keys_srv);
+	BackendHolder bh_cli(keys_cli);
+	BackendHolder bh_srv(keys_srv);
+
+	licom::Node cli(tr_cli, clk, st_cli, rng, &bh_cli.backend, &keys_cli);
+	licom::Node srv(tr_srv, clk, st_srv, rng, &bh_srv.backend, &keys_srv);
+
+	ASSERT_EQ(cli.init(make_sec_cfg(client_id)), Status::Ok);
+	ASSERT_EQ(srv.init(make_sec_cfg(server_id)), Status::Ok);
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(srv, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, msg_echo, nullptr, kAppBit0));
+	exchange_adv(cli, srv);
+
+	RequestOptions opts_app_only{};
+	opts_app_only.key_id = kKeyId1;
+	RequestOptions opts_builtin_only{};
+	opts_builtin_only.key_id = kKeyId2;
+	RequestOptions opts_both{};
+	opts_both.key_id = kKeyId3;
+
+	g_cap.reset();
+	ASSERT_EQ(cli.request(server_id, EndpointId(1u), Bytes{}, &on_raw_response, &on_net_err,
+	                      opts_app_only),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_unauthorized();
+
+	g_cap.reset();
+	ASSERT_EQ(cli.request(server_id, EndpointId(1u), Bytes{}, &on_raw_response, &on_net_err,
+	                      opts_builtin_only),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_unauthorized();
+
+	g_cap.reset();
+	ASSERT_EQ(
+		cli.request(server_id, EndpointId(1u), Bytes{}, &on_raw_response, &on_net_err, opts_both),
+		Status::Ok);
+	pump(cli, srv);
+	expect_ok();
+	EXPECT_EQ(g_msg_calls, 1u);
+}
+
+TEST_F(NodePermissions, MessageSlowEndpointEnforcesUserPerm) {
+	auto& tr_cli = net.add_node(SimNetwork::make_addr(1u));
+	auto& tr_srv = net.add_node(SimNetwork::make_addr(2u));
+
+	StaticKeyStore keys_cli;
+	StaticKeyStore keys_srv;
+	setup_keys2<perms::Message.raw(), (perms::Message | kAppBit1).raw()>(
+		keys_cli,
+	                                                                               keys_srv);
+	BackendHolder bh_cli(keys_cli);
+	BackendHolder bh_srv(keys_srv);
+
+	licom::Node cli(tr_cli, clk, st_cli, rng, &bh_cli.backend, &keys_cli);
+	licom::Node srv(tr_srv, clk, st_srv, rng, &bh_srv.backend, &keys_srv);
+
+	ASSERT_EQ(cli.init(make_sec_cfg(client_id)), Status::Ok);
+	ASSERT_EQ(srv.init(make_sec_cfg(server_id)), Status::Ok);
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(
+		srv, LICOM_DEFINE_MESSAGE_ENDPOINT_SLOW(1u, msg_echo, nullptr, kAppBit1));
+	exchange_adv(cli, srv);
+
+	RequestOptions opts_deny{};
+	opts_deny.key_id = kKeyId1;
+	RequestOptions opts_allow{};
+	opts_allow.key_id = kKeyId2;
+
+	g_cap.reset();
+	ASSERT_EQ(
+		cli.request(server_id, EndpointId(1u), Bytes{}, &on_raw_response, &on_net_err, opts_deny),
+		Status::Ok);
+	pump(cli, srv);
+	expect_unauthorized();
+	EXPECT_EQ(g_msg_calls, 0u);
+
+	g_cap.reset();
+	ASSERT_EQ(
+		cli.request(server_id, EndpointId(1u), Bytes{}, &on_raw_response, &on_net_err, opts_allow),
+		Status::Ok);
+	pump(cli, srv);
+	expect_ok();
+	EXPECT_EQ(g_msg_calls, 1u);
+}
+
+TEST_F(NodePermissions, RpcUserPermAndBuiltinInteraction) {
+	REQUIRE_CONFIG(LICOM_ENABLE_RPC);
+	auto& tr_cli = net.add_node(SimNetwork::make_addr(1u));
+	auto& tr_srv = net.add_node(SimNetwork::make_addr(2u));
+
+	StaticKeyStore keys_cli;
+	StaticKeyStore keys_srv;
+	setup_keys3<perms::Rpc.raw(), kAppCombo.raw(), (perms::Rpc | kAppCombo).raw()>(keys_cli,
+	                                                                               keys_srv);
+	BackendHolder bh_cli(keys_cli);
+	BackendHolder bh_srv(keys_srv);
+
+	licom::Node cli(tr_cli, clk, st_cli, rng, &bh_cli.backend, &keys_cli);
+	licom::Node srv(tr_srv, clk, st_srv, rng, &bh_srv.backend, &keys_srv);
+
+	ASSERT_EQ(cli.init(make_sec_cfg(client_id)), Status::Ok);
+	ASSERT_EQ(srv.init(make_sec_cfg(server_id)), Status::Ok);
+	LICOM_DEFINE_RPC_ENDPOINTS(srv, LICOM_DEFINE_RPC_ENDPOINT(1u, rpc_add, kAppCombo));
+	exchange_adv(cli, srv);
+
+	RequestOptions opts_rpc_only{};
+	opts_rpc_only.key_id = kKeyId1;
+	RequestOptions opts_app_only{};
+	opts_app_only.key_id = kKeyId2;
+	RequestOptions opts_both{};
+	opts_both.key_id = kKeyId3;
+
+	g_cap.reset();
+	ASSERT_EQ((cli.rpc_opts<on_i32_ok, on_app_err, on_net_err>(
+				  server_id, EndpointId(1u), opts_rpc_only, std::int32_t{ 2 }, std::int32_t{ 3 })),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_unauthorized();
+
+	g_cap.reset();
+	ASSERT_EQ((cli.rpc_opts<on_i32_ok, on_app_err, on_net_err>(
+				  server_id, EndpointId(1u), opts_app_only, std::int32_t{ 2 }, std::int32_t{ 3 })),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_unauthorized();
+
+	g_cap.reset();
+	ASSERT_EQ((cli.rpc_opts<on_i32_ok, on_app_err, on_net_err>(
+				  server_id, EndpointId(1u), opts_both, std::int32_t{ 4 }, std::int32_t{ 6 })),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_ok();
+	EXPECT_EQ(g_cap.i32, 10);
+}
+
+TEST_F(NodePermissions, RpcUserPermIntrospectUnaffected) {
+	REQUIRE_CONFIG(LICOM_ENABLE_RPC);
+	auto& tr_cli = net.add_node(SimNetwork::make_addr(1u));
+	auto& tr_srv = net.add_node(SimNetwork::make_addr(2u));
+
+	StaticKeyStore keys_cli;
+	StaticKeyStore keys_srv;
+	setup_keys2<perms::RpcIntrospect.raw(), (perms::RpcIntrospect | kAppBit0).raw()>(
+		keys_cli, keys_srv);
+	BackendHolder bh_cli(keys_cli);
+	BackendHolder bh_srv(keys_srv);
+
+	licom::Node cli(tr_cli, clk, st_cli, rng, &bh_cli.backend, &keys_cli);
+	licom::Node srv(tr_srv, clk, st_srv, rng, &bh_srv.backend, &keys_srv);
+
+	ASSERT_EQ(cli.init(make_sec_cfg(client_id)), Status::Ok);
+	ASSERT_EQ(srv.init(make_sec_cfg(server_id)), Status::Ok);
+	LICOM_DEFINE_RPC_ENDPOINTS(srv, LICOM_DEFINE_RPC_ENDPOINT(1u, rpc_add, kAppBit0));
+	exchange_adv(cli, srv);
+
+	RequestOptions opts_intro_only{};
+	opts_intro_only.key_id = kKeyId1;
+	RequestOptions opts_intro_and_app{};
+	opts_intro_and_app.key_id = kKeyId2;
+
+	g_cap.reset();
+	ASSERT_EQ((cli.rpc_inspect_opts<on_rpc_inspect_ok, on_app_err, on_net_err>(server_id,
+	                                                                           opts_intro_only)),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_ok();
+
+	g_cap.reset();
+	ASSERT_EQ((cli.rpc_inspect_opts<on_rpc_inspect_ok, on_app_err, on_net_err>(server_id,
+	                                                                           opts_intro_and_app)),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_ok();
+}
+
+TEST_F(NodePermissions, ParamUserPermReadWriteInteraction) {
+	REQUIRE_CONFIG(LICOM_ENABLE_PARAM);
+	auto& tr_cli = net.add_node(SimNetwork::make_addr(1u));
+	auto& tr_srv = net.add_node(SimNetwork::make_addr(2u));
+
+	StaticKeyStore keys_cli;
+	StaticKeyStore keys_srv;
+	setup_keys3<(perms::ParamRead | perms::ParamWrite).raw(),
+	            (perms::ParamRead | kAppBit0).raw(),
+	            (perms::ParamRead | perms::ParamWrite | kAppBit0).raw()>(keys_cli,
+	                                                                                     keys_srv);
+	BackendHolder bh_cli(keys_cli);
+	BackendHolder bh_srv(keys_srv);
+
+	licom::Node cli(tr_cli, clk, st_cli, rng, &bh_cli.backend, &keys_cli);
+	licom::Node srv(tr_srv, clk, st_srv, rng, &bh_srv.backend, &keys_srv);
+
+	ASSERT_EQ(cli.init(make_sec_cfg(client_id)), Status::Ok);
+	ASSERT_EQ(srv.init(make_sec_cfg(server_id)), Status::Ok);
+	LICOM_DEFINE_PARAM_ENDPOINTS(srv, LICOM_DEFINE_PARAM_ENDPOINT(1u, g_param_val, kAppBit0));
+	exchange_adv(cli, srv);
+
+	RequestOptions opts_no_app{};
+	opts_no_app.key_id = kKeyId1;
+	RequestOptions opts_read_app{};
+	opts_read_app.key_id = kKeyId2;
+	RequestOptions opts_rw_app{};
+	opts_rw_app.key_id = kKeyId3;
+
+	g_cap.reset();
+	ASSERT_EQ((cli.param_read_opts<on_i32_ok, on_app_err, on_net_err>(server_id, EndpointId(1u),
+	                                                                  opts_no_app)),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_unauthorized();
+
+	g_cap.reset();
+	ASSERT_EQ((cli.param_write_opts<on_i32_ok, on_app_err, on_net_err>(
+				  server_id, EndpointId(1u), opts_no_app, std::int32_t{ 55 })),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_unauthorized();
+	EXPECT_EQ(g_param_val, 7);
+
+	g_cap.reset();
+	ASSERT_EQ((cli.param_read_opts<on_i32_ok, on_app_err, on_net_err>(server_id, EndpointId(1u),
+	                                                                  opts_read_app)),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_ok();
+	EXPECT_EQ(g_cap.i32, 7);
+
+	g_cap.reset();
+	ASSERT_EQ((cli.param_write_opts<on_i32_ok, on_app_err, on_net_err>(
+				  server_id, EndpointId(1u), opts_read_app, std::int32_t{ 55 })),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_unauthorized();
+	EXPECT_EQ(g_param_val, 7);
+
+	g_cap.reset();
+	ASSERT_EQ((cli.param_write_opts<on_i32_ok, on_app_err, on_net_err>(
+				  server_id, EndpointId(1u), opts_rw_app, std::int32_t{ 55 })),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_ok();
+	EXPECT_EQ(g_param_val, 55);
+}
+
+TEST_F(NodePermissions, ParamUserPermIntrospectUnaffected) {
+	REQUIRE_CONFIG(LICOM_ENABLE_PARAM);
+	auto& tr_cli = net.add_node(SimNetwork::make_addr(1u));
+	auto& tr_srv = net.add_node(SimNetwork::make_addr(2u));
+
+	StaticKeyStore keys_cli;
+	StaticKeyStore keys_srv;
+	setup_keys2<perms::ParamIntrospect.raw(),
+	            (perms::ParamIntrospect | kAppBit0).raw()>(
+		keys_cli, keys_srv);
+	BackendHolder bh_cli(keys_cli);
+	BackendHolder bh_srv(keys_srv);
+
+	licom::Node cli(tr_cli, clk, st_cli, rng, &bh_cli.backend, &keys_cli);
+	licom::Node srv(tr_srv, clk, st_srv, rng, &bh_srv.backend, &keys_srv);
+
+	ASSERT_EQ(cli.init(make_sec_cfg(client_id)), Status::Ok);
+	ASSERT_EQ(srv.init(make_sec_cfg(server_id)), Status::Ok);
+	LICOM_DEFINE_PARAM_ENDPOINTS(srv, LICOM_DEFINE_PARAM_ENDPOINT(1u, g_param_val, kAppBit0));
+	exchange_adv(cli, srv);
+
+	RequestOptions opts_intro_only{};
+	opts_intro_only.key_id = kKeyId1;
+	RequestOptions opts_intro_and_app{};
+	opts_intro_and_app.key_id = kKeyId2;
+
+	g_cap.reset();
+	ASSERT_EQ((cli.param_inspect_opts<on_param_inspect_ok, on_app_err, on_net_err>(
+				  server_id, opts_intro_only)),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_ok();
+
+	g_cap.reset();
+	ASSERT_EQ((cli.param_inspect_opts<on_param_inspect_ok, on_app_err, on_net_err>(
+				  server_id, opts_intro_and_app)),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_ok();
+}
+
+TEST_F(NodePermissions, UnauthenticatedFrameAgainstUserPerm) {
+	auto& tr_cli = net.add_node(SimNetwork::make_addr(1u));
+	auto& tr_srv = net.add_node(SimNetwork::make_addr(2u));
+
+	licom::Node cli(tr_cli, clk, st_cli, rng);
+	licom::Node srv(tr_srv, clk, st_srv, rng);
+
+	NodeConfig open_cli = make_quiet_cfg(client_id);
+	NodeConfig open_srv = make_quiet_cfg(server_id);
+	open_cli.capabilities.sreq = SecurityPolicy::None;
+	open_srv.capabilities.sreq = SecurityPolicy::None;
+
+	ASSERT_EQ(cli.init(open_cli), Status::Ok);
+	ASSERT_EQ(srv.init(open_srv), Status::Ok);
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(srv, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, msg_echo),
+		LICOM_DEFINE_MESSAGE_ENDPOINT(2u, msg_echo, nullptr, kAppBit0));
+	exchange_adv(cli, srv);
+
+	g_cap.reset();
+	ASSERT_EQ(cli.request(server_id, EndpointId(1u), Bytes{}, &on_raw_response, &on_net_err),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_ok();
+	EXPECT_EQ(g_msg_calls, 1u);
+
+	g_cap.reset();
+	ASSERT_EQ(cli.request(server_id, EndpointId(2u), Bytes{}, &on_raw_response, &on_net_err),
+	          Status::Ok);
+	pump(cli, srv);
+	expect_unauthorized();
+	EXPECT_EQ(g_msg_calls, 1u);
+}
+
+TEST_F(NodePermissions, UnknownEndpointWithUserPermKeyReturnsNotFound) {
+	auto& tr_cli = net.add_node(SimNetwork::make_addr(1u));
+	auto& tr_srv = net.add_node(SimNetwork::make_addr(2u));
+
+	StaticKeyStore keys_cli;
+	StaticKeyStore keys_srv;
+	setup_keys2<kAppBit0.raw(),
+	            (perms::Message | kAppBit0).raw()>(keys_cli,
+	                                                                             keys_srv);
+	BackendHolder bh_cli(keys_cli);
+	BackendHolder bh_srv(keys_srv);
+
+	licom::Node cli(tr_cli, clk, st_cli, rng, &bh_cli.backend, &keys_cli);
+	licom::Node srv(tr_srv, clk, st_srv, rng, &bh_srv.backend, &keys_srv);
+
+	ASSERT_EQ(cli.init(make_sec_cfg(client_id)), Status::Ok);
+	ASSERT_EQ(srv.init(make_sec_cfg(server_id)), Status::Ok);
+	LICOM_DEFINE_MESSAGE_ENDPOINTS(srv, LICOM_DEFINE_MESSAGE_ENDPOINT(1u, msg_echo, nullptr, kAppBit0));
+	exchange_adv(cli, srv);
+
+	RequestOptions opts{};
+	opts.key_id = kKeyId1;
+	ASSERT_EQ(cli.request(server_id, EndpointId(99u), Bytes{}, &on_raw_response, &on_net_err, opts),
+	          Status::Ok);
+	pump(cli, srv);
+
+	EXPECT_FALSE(g_cap.got_ok);
+	EXPECT_TRUE(g_cap.got_net_err);
+	EXPECT_EQ(g_cap.fail_reason, NackReason::not_found());
 }
 
 #endif

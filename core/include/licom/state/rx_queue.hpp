@@ -9,6 +9,9 @@
 #include "licom/config.hpp"
 #include "licom/state/peer_table.hpp"
 #include "licom/types/base.hpp"
+#if LICOM_ENABLE_KEY_PERMISSIONS
+#include "licom/security/permissions.hpp"
+#endif
 
 namespace licom::state {
 	/** @brief What must be remembered about a received message until it is dispatched. */

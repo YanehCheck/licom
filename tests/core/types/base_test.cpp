@@ -29,8 +29,8 @@ TEST(NodeId, DefaultAndConstants) {
 }
 
 TEST(NodeId, RangeBoundaries) {
-	constexpr NodeId static_min(NodeId::kStaticMinRaw);
-	constexpr NodeId static_max(NodeId::kStaticMaxRaw);
+	constexpr NodeId static_min(config::kNodeIdStaticRangeMinRaw);
+	constexpr NodeId static_max(config::kNodeIdStaticRangeMaxRaw);
 	EXPECT_TRUE(static_min.is_static());
 	EXPECT_FALSE(static_min.is_dynamic());
 	EXPECT_TRUE(static_min.is_unicast());
@@ -39,8 +39,8 @@ TEST(NodeId, RangeBoundaries) {
 	EXPECT_FALSE(static_max.is_dynamic());
 	EXPECT_TRUE(static_max.is_unicast());
 
-	constexpr NodeId dynamic_min(NodeId::kDynamicMinRaw);
-	constexpr NodeId dynamic_max(NodeId::kDynamicMaxRaw);
+	constexpr NodeId dynamic_min(config::kNodeIdDynamicRangeMinRaw);
+	constexpr NodeId dynamic_max(config::kNodeIdDynamicRangeMaxRaw);
 	EXPECT_FALSE(dynamic_min.is_static());
 	EXPECT_TRUE(dynamic_min.is_dynamic());
 	EXPECT_TRUE(dynamic_min.is_unicast());
@@ -71,8 +71,8 @@ TEST(NodeId, PartitionDisjointnessAndOrdering) {
 
 static_assert(NodeId::broadcast().is_broadcast());
 static_assert(!NodeId::broadcast().is_valid());
-static_assert(NodeId(NodeId::kStaticMaxRaw).is_static());
-static_assert(NodeId(NodeId::kDynamicMinRaw).is_dynamic());
+static_assert(NodeId(config::kNodeIdStaticRangeMaxRaw).is_static());
+static_assert(NodeId(config::kNodeIdDynamicRangeMinRaw).is_dynamic());
 
 TEST(HardwareId, AssignBoundsAndView) {
 	HardwareId empty{};
@@ -80,17 +80,17 @@ TEST(HardwareId, AssignBoundsAndView) {
 	EXPECT_EQ(empty.length, 0u);
 	EXPECT_TRUE(empty.view().empty());
 
-	const std::uint8_t max_bytes[HardwareId::kMaxBytes] = {
+	const std::uint8_t max_bytes[config::kMaxHwIdSize] = {
 		0x00u, 0x01u, 0x02u, 0x03u, 0x04u, 0x05u, 0x06u, 0x07u,
 		0x08u, 0x09u, 0x0Au, 0x0Bu, 0x0Cu, 0x0Du, 0x0Eu, 0x0Fu
 	};
 	HardwareId full{};
 	ASSERT_TRUE(full.assign(Span<const std::uint8_t>(max_bytes, sizeof(max_bytes))));
 	EXPECT_FALSE(full.empty());
-	EXPECT_EQ(full.length, HardwareId::kMaxBytes);
-	EXPECT_EQ(full.view().size(), HardwareId::kMaxBytes);
+	EXPECT_EQ(full.length, config::kMaxHwIdSize);
+	EXPECT_EQ(full.view().size(), config::kMaxHwIdSize);
 
-	const std::uint8_t too_long[HardwareId::kMaxBytes + 1u] = {};
+	const std::uint8_t too_long[config::kMaxHwIdSize + 1u] = {};
 	HardwareId untouched = full;
 	EXPECT_FALSE(untouched.assign(Span<const std::uint8_t>(too_long, sizeof(too_long))));
 	EXPECT_EQ(untouched, full);

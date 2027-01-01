@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "licom/config.hpp"
 #include "licom/helpers/span.hpp"
 #include "licom/helpers/wrap_sequence.hpp"
 
@@ -16,27 +17,6 @@ namespace licom::types {
 	 */
 	class NodeId final {
 	public:
-		/**
-		 * @brief Raw broadcast/special node value.
-		 */
-		inline static constexpr std::uint16_t kBroadcastRaw = 0xFFFFu;
-		/**
-		 * @brief Lowest value in the recommended static range.
-		 */
-		inline static constexpr std::uint16_t kStaticMinRaw = 0x0000u;
-		/**
-		 * @brief Highest value in the recommended static range.
-		 */
-		inline static constexpr std::uint16_t kStaticMaxRaw = 0xAFFFu;
-		/**
-		 * @brief Lowest value in the recommended dynamic range.
-		 */
-		inline static constexpr std::uint16_t kDynamicMinRaw = 0xB000u;
-		/**
-		 * @brief Highest value in the recommended dynamic range.
-		 */
-		inline static constexpr std::uint16_t kDynamicMaxRaw = 0xFFFEu;
-
 		/**
 		 * @brief Constructs node id with raw value 0.
 		 */
@@ -54,15 +34,15 @@ namespace licom::types {
 		/**
 		 * @brief Returns true for the broadcast/special node id value.
 		 */
-		constexpr bool is_broadcast() const { return value_ == kBroadcastRaw; }
+		constexpr bool is_broadcast() const { return value_ == config::kNodeIdBroadcastRaw; }
 		/**
 		 * @brief Returns true when value is in the recommended static range.
 		 */
-		constexpr bool is_static() const { return value_ >= kStaticMinRaw && value_ <= kStaticMaxRaw; }
+		constexpr bool is_static() const { return value_ >= config::kNodeIdStaticRangeMinRaw && value_ <= config::kNodeIdStaticRangeMaxRaw; }
 		/**
 		 * @brief Returns true when value is in the recommended dynamic range.
 		 */
-		constexpr bool is_dynamic() const { return value_ >= kDynamicMinRaw && value_ <= kDynamicMaxRaw; }
+		constexpr bool is_dynamic() const { return value_ >= config::kNodeIdDynamicRangeMinRaw && value_ <= config::kNodeIdDynamicRangeMaxRaw; }
 		/**
 		 * @brief Returns true when this id is not broadcast.
 		 */
@@ -75,11 +55,15 @@ namespace licom::types {
 		/**
 		 * @brief Returns the broadcast node id.
 		 */
-		static constexpr NodeId broadcast() { return NodeId{ kBroadcastRaw }; }
+		static constexpr NodeId broadcast() {
+			return NodeId{ config::kNodeIdBroadcastRaw };
+		}
 		/**
 		 * @brief Returns solicitation source id (same raw value as broadcast).
 		 */
-		static constexpr NodeId solicitation() { return NodeId{ kBroadcastRaw }; }
+		static constexpr NodeId solicitation() {
+			return NodeId{ config::kNodeIdBroadcastRaw };
+		}
 
 		friend constexpr bool operator==(NodeId a, NodeId b) { return a.value_ == b.value_; }
 		friend constexpr bool operator!=(NodeId a, NodeId b) { return a.value_ != b.value_; }
@@ -95,21 +79,19 @@ namespace licom::types {
 	 *          of another, the shorter is lower.
 	 */
 	struct HardwareId final {
-		inline static constexpr std::size_t kMaxBytes = 16u;
-
-		std::array<std::uint8_t, kMaxBytes> bytes{};
+		std::array<std::uint8_t, config::kMaxHwIdSize> bytes{};
 		std::uint8_t length = 0u;
 
 		/** @brief Constructs an empty HardwareId. */
 		constexpr HardwareId() = default;
 
-		/** @brief Copies up to @ref kMaxBytes from @p src; returns false if longer. */
+		/** @brief Copies up to @ref config::kMaxHwIdSize from @p src; returns false if longer. */
 		[[nodiscard]] constexpr bool assign(helpers::Span<const std::uint8_t> src) {
-			if (src.size() > kMaxBytes) {
+			if (src.size() > config::kMaxHwIdSize) {
 				return false;
 			}
 			length = static_cast<std::uint8_t>(src.size());
-			for (std::size_t i = 0; i < kMaxBytes; ++i) {
+			for (std::size_t i = 0; i < config::kMaxHwIdSize; ++i) {
 				bytes[i] = (i < src.size()) ? src[i] : 0u;
 			}
 			return true;
